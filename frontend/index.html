@@ -1,0 +1,1871 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Skape -- Visualizador 3D</title>
+  <style>
+    :root {
+      color-scheme: light;
+      /* Paleta "SketchUp Classic" -- cinzas corporativos, sem dark mode */
+      --bg: #ECECEC;
+      --panel: #F2F2F2;
+      --toolbar: #E8E8E8;
+      --border: #C8C8C8;
+      --text: #2B2B2B;
+      --muted: #6B6B6B;
+      --accent: #3C7FB1;
+      --error: #C0392B;
+      --su-font: "Segoe UI", Tahoma, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font-family: var(--su-font); }
+    #viewport { position: fixed; inset: 94px 0 0 0; }
+
+    /* Barra de menu real (texto), igual a barra do SketchUp Desktop --
+       ver REVERSE_ENGINEERING_NOTES.md secao 26 (catalogada via clique
+       real no SketchUp 2026 rodando na maquina, nao suposicao). So
+       "Arquivo" e "Editar" tem itens ligados de verdade nesta rodada;
+       os outros 7 menus (e a maioria dos itens dentro de Arquivo/Editar)
+       ficam desabilitados -- igual o SketchUp real faz com itens
+       indisponiveis no contexto atual, nunca escondidos. */
+    #menu-bar {
+      position: fixed; top: 0; left: 0; right: 0; height: 24px; z-index: 31;
+      background: var(--toolbar); border-bottom: 1px solid var(--border);
+      display: flex; align-items: stretch; font-size: 12px;
+    }
+    .menu-top-item {
+      position: relative; padding: 0 10px; display: flex; align-items: center;
+      cursor: pointer; color: var(--text); user-select: none;
+    }
+    .menu-top-item:hover, .menu-top-item.open { background: #DCDCDC; }
+    .menu-top-item.disabled { color: var(--muted); cursor: default; }
+    .menu-top-item.disabled:hover { background: transparent; }
+    .menu-dropdown {
+      position: absolute; top: 24px; left: 0; min-width: 240px; z-index: 32;
+      background: #FFFFFF; border: 1px solid var(--border); border-radius: 2px;
+      box-shadow: 0 4px 12px rgba(0,0,0,.2); padding: 4px 0; display: none;
+    }
+    .menu-top-item.open .menu-dropdown { display: block; }
+    .menu-dropdown-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+      padding: 5px 14px; cursor: pointer; color: var(--text); white-space: nowrap;
+    }
+    .menu-dropdown-item:hover { background: var(--accent); color: white; }
+    .menu-dropdown-item.disabled { color: #B6B6B6; cursor: default; }
+    .menu-dropdown-item.disabled:hover { background: transparent; color: #B6B6B6; }
+    .menu-dropdown-shortcut { font-size: 10px; color: inherit; opacity: .75; }
+    .menu-dropdown-sep { border-top: 1px solid var(--border); margin: 4px 0; }
+    .menu-check { display: inline-block; width: 14px; opacity: 0; }
+    .menu-dropdown-item.is-checked .menu-check { opacity: 1; }
+    /* Submenu aninhado (flyout), ex.: "Estilo de face >" dentro de "Visualizar" --
+       mesma ideia do menu de topo, so que aberto no hover em vez de clique. */
+    .menu-dropdown-item.has-submenu { position: relative; }
+    .menu-dropdown-item.has-submenu > .menu-dropdown {
+      top: -5px; left: 100%; display: none;
+    }
+    .menu-dropdown-item.has-submenu:hover > .menu-dropdown { display: block; }
+
+    #top-toolbar {
+      position: fixed; top: 24px; left: 0; right: 0; height: 36px; z-index: 30;
+      background: var(--toolbar); border-bottom: 1px solid var(--border);
+      display: flex; align-items: stretch;
+      box-shadow: 0 1px 3px rgba(0,0,0,.08);
+    }
+    .toolbar-group {
+      display: flex; align-items: center; gap: 2px; padding: 0 6px;
+      border-right: 1px solid var(--border);
+    }
+    .toolbar-group:last-child { border-right: none; }
+    .tool-group-split { position: relative; display: flex; align-items: center; }
+    .tool-group-arrow {
+      width: 12px; font-size: 10px; padding: 0; margin-left: -2px; color: var(--text);
+    }
+    .tool-group-arrow:hover { background: var(--hover, rgba(0,0,0,.08)); }
+    .tool-group-menu {
+      position: fixed; z-index: 60; min-width: 170px;
+      background: var(--toolbar); border: 1px solid var(--border); border-radius: 3px;
+      box-shadow: 0 4px 12px rgba(0,0,0,.25); padding: 2px; display: flex; flex-direction: column;
+    }
+    .tool-group-menu[hidden] { display: none; }
+    .tool-group-item {
+      display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; background: transparent;
+      border: 1px solid transparent; border-radius: 3px; color: var(--text); cursor: pointer; text-align: left;
+    }
+    .tool-group-item svg { width: 20px; height: 20px; flex: none; stroke-width: 1.6; }
+    .tool-group-item:hover:not(.disabled) { background: var(--hover, rgba(0,0,0,.08)); }
+    .tool-group-menu > .toolbar-btn.tool-group-item { width: auto; height: 28px; justify-content: flex-start; gap: 8px; padding: 0 8px; }
+    .tool-group-menu > .toolbar-btn.tool-group-item svg { width: 20px; height: 20px; flex: none; }
+    .tool-group-menu > .toolbar-btn.tool-group-item.disabled { opacity: .5; }
+    .tool-group-item.active { background: var(--active, rgba(60,120,220,.25)); border-color: var(--accent, #3c78dc); }
+    .toolbar-btn {
+      width: 30px; height: 28px; background: transparent; border: 1px solid transparent;
+      border-radius: 3px; display: flex; align-items: center; justify-content: center;
+      cursor: pointer; color: var(--text); padding: 0;
+    }
+    .toolbar-btn:hover { background: #DCDCDC; border-color: var(--border); }
+    .toolbar-btn:active { background: #CFCFCF; }
+    .toolbar-btn svg { width: 16px; height: 16px; stroke: var(--text); fill: none; stroke-width: 1.4; }
+    .toolbar-btn.active { background: var(--accent); border-color: #336f9c; }
+    .toolbar-btn.active svg { stroke: #FFFFFF; }
+    .toolbar-btn.disabled { opacity: .35; cursor: default; pointer-events: none; }
+
+    /* Ferramentas CAD Estendidas e Cenario */
+    .pk-fer-btn.active { background: var(--accent); color: #fff; border-radius: 4px; }
+    .pk-fer-caixa, .pk-cen-caixa {
+      position: fixed; z-index: 50; top: 105px; right: 290px; width: 280px;
+      max-height: calc(100vh - 140px); overflow-y: auto; background: #FFFFFF;
+      border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.15);
+      padding: 12px; display: flex; flex-direction: column; gap: 10px; font-size: 12px;
+    }
+    .pk-fer-caixa[hidden], .pk-cen-caixa[hidden] { display: none; } /* o display:flex acima anulava o atributo hidden */
+    .pk-fer-topo { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: bold; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+    .pk-fer-x { border: 0; background: none; font-size: 18px; line-height: 1; color: #64748B; cursor: pointer; padding: 2px 6px; }
+    .pk-fer-lista { display: flex; flex-direction: column; gap: 6px; }
+    .pk-fer-linha { display: flex; gap: 6px; align-items: center; }
+    .pk-fer-acao { font: inherit; font-size: 12px; font-weight: 600; padding: 6px 10px; border: 0; border-radius: 6px; background: #EAF0FD; color: #0B3D91; cursor: pointer; text-align: center; }
+    .pk-fer-acao:hover { background: #DCE7FB; }
+    .pk-fer-acao.primario { background: #1565F7; color: #fff; }
+    .pk-fer-acao.perigo { background: #FDE4E2; color: #A3221A; }
+    .pk-fer-nome { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pk-fer-mini { padding: 4px 8px; font-size: 11px; }
+    .pk-fer-grade { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .pk-fer-check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+    .pk-fer-campo { display: flex; flex-direction: column; gap: 3px; }
+    .pk-fer-campo select, .pk-fer-campo input[type="text"], .pk-fer-campo input[type="date"] {
+      font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 4px;
+    }
+
+    /* "Large Tool Set" real do SketchUp -- ferramentas por icone em vez
+       de botoes com rotulo de texto (ver REVERSE_ENGINEERING_NOTES.md /
+       README.md: catalogada via screenshot do SketchUp 2026 real rodando
+       na maquina). Reusa os mesmos data-action/MENU_ACTIONS ja ligados
+       no menu "Ferramentas" -- nenhuma logica nova, so outra forma de
+       disparar a mesma funcao. */
+    #tools-toolbar {
+      position: fixed; top: 60px; left: 0; right: 0; height: 34px; z-index: 29;
+      background: var(--toolbar); border-bottom: 1px solid var(--border);
+      display: flex; align-items: stretch; overflow-x: auto;
+      box-shadow: 0 1px 3px rgba(0,0,0,.08);
+    }
+
+
+    /* Painel de controles da modelagem (modelagem.js): seções que quebram linha, sob a barra de ferramentas */
+    #modelagem-painel {
+      position: fixed; top: 94px; left: 0; right: 0; z-index: 28; max-height: 40vh; overflow-y: auto;
+      display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 14px; padding: 8px 12px;
+      background: var(--toolbar); border-bottom: 1px solid var(--border);
+      box-shadow: 0 2px 6px rgba(0,0,0,.12); font-size: 12px;
+    }
+    #modelagem-painel.fechado { display: none; }
+    .mod-secao { display: flex; flex-direction: column; gap: 4px; padding-right: 14px; border-right: 1px solid var(--border); }
+    .mod-secao:last-child { border-right: none; }
+    .mod-secao-titulo { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text); opacity: .6; }
+    .mod-secao-corpo { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+    .mod-secao-corpo input[type="text"], .mod-secao-corpo input[type="number"] { height: 26px; box-sizing: border-box; padding: 0 6px; border: 1px solid var(--border); border-radius: 3px; background: #fff; }
+    .mod-secao-corpo input[type="color"] { height: 26px; padding: 0; border: 1px solid var(--border); border-radius: 3px; }
+    .toolbar-btn.mod-btn { width: auto; height: 26px; padding: 0 9px; white-space: nowrap; font-size: 12px; background: #fff; border-color: var(--border); }
+    .toolbar-btn.mod-btn:hover { background: #E8EEF4; }
+
+    /* VCB ("Value Control Box") -- igual a caixa contextual real do
+       SketchUp (barra de status, canto inferior direito): so aparece
+       enquanto a ferramenta correspondente esta ativa, em vez de ficar
+       sempre visivel num painel lateral fixo. */
+    #vcb {
+      position: fixed; right: 16px; bottom: 32px; z-index: 20;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 2px;
+      padding: 8px 10px; box-shadow: 0 2px 8px rgba(0,0,0,.15);
+      display: none; align-items: center; gap: 8px; font-size: 11px;
+    }
+    #vcb.visible { display: flex; }
+    .vcb-field { display: none; align-items: center; gap: 6px; }
+    .vcb-field.visible { display: flex; }
+
+    #default-tray .row { display: flex; gap: 6px; }
+    #path-input, #save-path-input, #export-obj-path-input {
+      flex: 1; background: #FFFFFF; border: 1px solid var(--border); color: var(--text);
+      border-radius: 2px; padding: 6px 8px; font-size: 12px; min-width: 0;
+      font-family: var(--su-font);
+      box-shadow: inset 0 1px 2px rgba(0,0,0,.06);
+    }
+    #path-input:focus, #save-path-input:focus, #export-obj-path-input:focus {
+      outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(60,127,177,.25);
+    }
+    #open-btn {
+      background: var(--accent); color: white; border: 1px solid #336f9c; border-radius: 2px;
+      padding: 6px 12px; font-size: 12px; cursor: pointer; white-space: nowrap;
+    }
+    #open-btn:hover:not(:disabled) { background: #3570a0; }
+    #open-btn:disabled { opacity: .5; cursor: default; }
+    /* Barra de status -- sempre visivel, independente de qual secao da
+       bandeja padrao esta aberta/fechada (95 pontos do main.js escrevem
+       aqui; nao pode ficar escondida dentro de um accordion). Mesma
+       posicao da barra de status real do SketchUp Desktop. */
+    #status {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 15;
+      background: var(--toolbar); border-top: 1px solid var(--border);
+      padding: 5px 12px; font-size: 11px; color: var(--muted); line-height: 1.4;
+    }
+    #status.error { color: var(--error); }
+    hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+    #edit-panel.hidden { display: none; }
+    #edit-panel .row { margin-bottom: 8px; gap: 6px; }
+    #edit-panel label {
+      font-size: 10px; color: var(--muted); display: block; margin-bottom: 4px;
+      text-transform: uppercase; letter-spacing: .03em;
+    }
+    .mode-btn {
+      background: #FFFFFF; border: 1px solid var(--border); color: var(--text);
+      border-radius: 2px; padding: 6px 10px; font-size: 11px; cursor: pointer; height: 28px;
+    }
+    .mode-btn:hover { background: #F5F5F5; }
+    .mode-btn.active { background: var(--accent); border-color: #336f9c; color: white; }
+    .panel-btn {
+      background: #FFFFFF; border: 1px solid var(--border); color: var(--text);
+      border-radius: 2px; padding: 6px 10px; font-size: 11px; cursor: pointer; height: 28px;
+    }
+    .panel-btn:hover { background: #F5F5F5; }
+    #delete-btn { color: var(--error); border-color: #e0b4ae; }
+    #delete-btn:hover { background: #FBEAE8; }
+    .dim-input {
+      background: #FFFFFF; border: 1px solid var(--border); color: var(--text);
+      border-radius: 2px; padding: 6px 8px; font-size: 12px; font-family: var(--su-font);
+      box-shadow: inset 0 1px 2px rgba(0,0,0,.06);
+    }
+    .dim-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(60,127,177,.25); }
+    #save-btn {
+      background: #3C7FB1; color: white; border: 1px solid #336f9c; border-radius: 2px;
+      padding: 6px 12px; font-size: 12px; cursor: pointer; white-space: nowrap;
+    }
+    #save-btn:hover:not(:disabled) { background: #3570a0; }
+    #save-btn:disabled { opacity: .5; cursor: default; }
+    #selected-label { font-size: 11px; color: var(--muted); margin-bottom: 8px; }
+
+    /* Default Tray -- painel direito unificado, abas sanfonadas (accordion) */
+    #default-tray {
+      position: absolute; top: 110px; right: 16px; z-index: 10;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 2px;
+      width: min(280px, calc(100vw - 32px)); max-height: calc(100vh - 152px);
+      box-shadow: 0 2px 8px rgba(0,0,0,.15);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    #default-tray.hidden { display: none; }
+    .tray-section { display: flex; flex-direction: column; min-height: 0; }
+    .tray-section + .tray-section { border-top: 1px solid var(--border); }
+    .tray-section.collapsed .tray-body { display: none; }
+    .tray-section:not(.collapsed) { flex: 1; min-height: 0; }
+    .tray-header {
+      display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;
+      font-size: 11px; font-weight: 600; color: var(--text);
+      text-transform: uppercase; letter-spacing: .03em;
+      padding: 7px 14px; background: var(--toolbar); border-bottom: 1px solid var(--border);
+      flex: none;
+    }
+    .tray-header:hover { background: #DEDEDE; }
+    .tray-arrow {
+      width: 8px; height: 8px; flex: none;
+      border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted);
+      transform: rotate(45deg); transition: transform .1s;
+    }
+    .tray-section.collapsed .tray-arrow { transform: rotate(-45deg); }
+    .tray-body { overflow-y: auto; min-height: 0; }
+
+    #outliner-tree { padding: 8px; font-size: 12px; }
+    .outliner-node { user-select: none; }
+    .outliner-row {
+      display: flex; align-items: center; gap: 4px; padding: 3px 6px;
+      border-radius: 2px; cursor: pointer; color: var(--text); white-space: nowrap;
+    }
+    .outliner-row:hover { background: #E0E0E0; }
+    .outliner-row.selected { background: var(--accent); color: white; }
+    .outliner-toggle {
+      width: 14px; flex: none; text-align: center; color: var(--muted); font-size: 10px;
+    }
+    .outliner-label { overflow: hidden; text-overflow: ellipsis; }
+    .outliner-children { margin-left: 14px; }
+    .outliner-children.collapsed { display: none; }
+
+    #entity-info-empty { padding: 14px; font-size: 11px; color: var(--muted); font-style: italic; }
+    #tags-empty { padding: 14px; font-size: 11px; color: var(--muted); font-style: italic; }
+    #tags-empty.hidden { display: none; }
+    #tags-list { padding: 8px 14px; }
+    #entity-info-empty.hidden { display: none; }
+    #outliner-empty { padding: 14px; font-size: 11px; color: var(--muted); font-style: italic; }
+    #outliner-empty.hidden { display: none; }
+    #entity-info { padding: 10px 14px; }
+    #entity-info.hidden { display: none; }
+    .entity-info-row { margin-bottom: 10px; }
+    .entity-info-row label {
+      font-size: 10px; color: var(--muted); display: block; margin-bottom: 4px;
+      text-transform: uppercase; letter-spacing: .03em;
+    }
+    .entity-info-inputs { display: flex; gap: 4px; }
+    .entity-info-inputs input {
+      width: 0; flex: 1; background: #FFFFFF; border: 1px solid var(--border); color: var(--text);
+      border-radius: 2px; padding: 5px 6px; font-size: 12px; min-width: 0;
+      font-family: "Consolas", monospace; text-align: right;
+      box-shadow: inset 0 1px 2px rgba(0,0,0,.06);
+    }
+    .entity-info-inputs input:focus {
+      outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(60,127,177,.25);
+    }
+
+    /* Pagina Inicial -- tela de boas-vindas, modelada no dialogo real do
+       SketchUp Desktop Classic (ver REVERSE_ENGINEERING_NOTES.md). */
+    #welcome-screen {
+      position: fixed; inset: 0; z-index: 100;
+      background: rgba(0,0,0,.35);
+      display: flex; align-items: center; justify-content: center;
+    }
+    #welcome-screen.hidden { display: none !important; }
+    #welcome-dialog {
+      width: min(900px, calc(100vw - 48px)); height: min(640px, calc(100vh - 48px));
+      background: var(--panel); border: 1px solid var(--border); border-radius: 4px;
+      box-shadow: 0 16px 48px rgba(0,0,0,.3);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .welcome-titlebar {
+      display: flex; align-items: center; gap: 8px; flex: none;
+      background: var(--toolbar); border-bottom: 1px solid var(--border);
+      padding: 8px 10px; font-size: 12px; color: var(--text);
+    }
+    .welcome-titlebar-icon { width: 16px; height: 16px; color: var(--accent); flex: none; }
+    .welcome-titlebar-icon svg { width: 100%; height: 100%; }
+    .welcome-titlebar span:nth-child(2) { flex: 1; }
+    #welcome-close-btn {
+      background: none; border: none; color: var(--muted); font-size: 16px;
+      line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 2px;
+    }
+    #welcome-close-btn:hover { background: #DCDCDC; color: var(--text); }
+    .welcome-body { flex: 1; display: flex; min-height: 0; }
+
+    .welcome-sidebar {
+      width: 160px; flex: none; background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; justify-content: space-between;
+      padding: 14px 0;
+    }
+    .welcome-nav-item {
+      display: flex; align-items: center; gap: 8px; padding: 8px 16px;
+      font-size: 12px; color: var(--text); cursor: pointer;
+      border-left: 3px solid transparent;
+    }
+    .welcome-nav-item svg { width: 15px; height: 15px; flex: none; }
+    .welcome-nav-item.active {
+      color: var(--accent); font-weight: 600; border-left-color: var(--accent);
+      background: #E2ECF3;
+    }
+    .welcome-nav-item.disabled { color: var(--muted); cursor: default; }
+    .welcome-nav-footer {
+      display: flex; align-items: center; gap: 8px; padding: 8px 16px;
+      font-size: 12px; color: var(--muted); cursor: default;
+    }
+    .welcome-nav-footer svg { width: 15px; height: 15px; flex: none; }
+
+    .welcome-main { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 22px; }
+    .welcome-header {
+      display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px;
+    }
+    .welcome-header h1 {
+      font-size: 18px; font-weight: 700; color: var(--accent); margin: 0;
+      letter-spacing: .02em;
+    }
+
+    .welcome-section { margin-bottom: 20px; }
+    .welcome-section-header {
+      display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px;
+    }
+    .welcome-section-header h2 { font-size: 13px; font-weight: 600; color: var(--text); margin: 0; }
+    .welcome-link { font-size: 11px; color: var(--accent); cursor: pointer; }
+    .welcome-link.disabled { color: var(--muted); cursor: default; }
+
+    .welcome-template-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px;
+    }
+    .welcome-template-card {
+      position: relative; border: 1px solid var(--border); border-radius: 3px;
+      background: #FFFFFF; overflow: hidden; cursor: pointer;
+    }
+    .welcome-template-card:hover { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .welcome-template-thumb {
+      height: 70px; display: flex; align-items: center; justify-content: center;
+      background: #E4E7EA; color: var(--muted);
+    }
+    .welcome-template-thumb svg { width: 26px; height: 26px; }
+    .welcome-template-label {
+      padding: 5px 7px 6px; font-size: 11px; color: var(--text); font-weight: 600;
+    }
+    .welcome-template-label small { display: block; font-weight: 400; color: var(--muted); }
+
+    .welcome-open-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: #FFFFFF; border: 1px solid var(--border); color: var(--text);
+      border-radius: 2px; padding: 7px 12px; font-size: 12px; cursor: pointer;
+      margin-bottom: 18px;
+    }
+    .welcome-open-btn:hover { background: #F5F5F5; }
+    .welcome-open-btn .caret { font-size: 9px; color: var(--muted); }
+
+    #welcome-open-row { display: none; gap: 6px; margin: -10px 0 18px; }
+    #welcome-open-row.visible { display: flex; }
+    #welcome-path-input {
+      flex: 1; background: #FFFFFF; border: 1px solid var(--border); color: var(--text);
+      border-radius: 2px; padding: 6px 8px; font-size: 12px; min-width: 0;
+      font-family: var(--su-font); box-shadow: inset 0 1px 2px rgba(0,0,0,.06);
+    }
+    #welcome-open-row button {
+      background: var(--accent); color: white; border: 1px solid #336f9c; border-radius: 2px;
+      padding: 6px 12px; font-size: 12px; cursor: pointer; white-space: nowrap;
+    }
+
+    .welcome-recent-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px;
+    }
+    .welcome-recent-empty { font-size: 12px; color: var(--muted); font-style: italic; }
+    .recent-card {
+      border: 1px solid var(--border); border-radius: 3px; background: #FFFFFF;
+      overflow: hidden; cursor: pointer;
+    }
+    .recent-card:hover { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .recent-card-thumb {
+      height: 90px; display: flex; align-items: center; justify-content: center;
+      background: #E4E7EA; overflow: hidden;
+    }
+    .recent-card-thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .recent-card-placeholder-icon { width: 28px; height: 28px; stroke: var(--muted); fill: none; stroke-width: 1.4; }
+    .recent-card-name {
+      padding: 6px 8px 0; font-size: 12px; color: var(--text); font-weight: 600;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .recent-card-date { padding: 2px 8px 8px; font-size: 10px; color: var(--muted); }
+
+    .autosave-card { cursor: default; border-color: #c9a227; }
+    .autosave-card .recent-card-date { color: #9a7a10; font-weight: 600; }
+    .autosave-card-actions { display: flex; gap: 6px; padding: 0 8px 8px; }
+    .autosave-card-actions button {
+      flex: 1; border-radius: 2px; padding: 5px 0; font-size: 11px; cursor: pointer;
+    }
+    .autosave-card-actions button:first-child {
+      background: var(--accent); color: white; border: 1px solid #336f9c;
+    }
+    .autosave-discard-btn { background: #FFFFFF; border: 1px solid var(--border); color: var(--text); }
+    .autosave-discard-btn:hover { background: #F5F5F5; }
+
+    /* Janelas Diálogos Flutuantes Nativas (Estilo SketchUp HtmlDialog) */
+    .su-dialog {
+      position: fixed; top: 100px; left: 80px; width: 440px; max-height: 80vh;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 4px;
+      box-shadow: 0 12px 36px rgba(0,0,0,.35); z-index: 45;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .su-dialog.hidden { display: none !important; }
+    .su-dialog-header {
+      background: var(--toolbar); border-bottom: 1px solid var(--border);
+      padding: 6px 10px; font-size: 12px; font-weight: 600; color: var(--text);
+      display: flex; align-items: center; justify-content: space-between;
+      cursor: move; user-select: none;
+    }
+    .su-dialog-close-btn {
+      background: none; border: none; font-size: 16px; line-height: 1;
+      cursor: pointer; color: var(--muted); padding: 1px 5px; border-radius: 2px;
+    }
+    .su-dialog-close-btn:hover { background: #DCDCDC; color: var(--text); }
+    .su-dialog-body {
+      padding: 10px 12px; overflow-y: auto; flex: 1; font-size: 11px;
+    }
+
+    /* SketchUp Classic Pencil Cursor & Inference Tooltip */
+    .su-pencil-cursor {
+      cursor: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><polygon points="1,23 1,18 17,2 22,7 6,23" fill="%23f7c948" stroke="%23222222" stroke-width="1.2"/><polygon points="1,23 1,18 6,23" fill="%23111111"/><polygon points="17,2 22,7 20,9 15,4" fill="%23e15b64"/><line x1="5" y1="14" x2="10" y2="19" stroke="%23222222" stroke-width="1.2"/></svg>') 1 23, crosshair !important;
+    }
+
+    .su-eraser-cursor {
+      cursor: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g transform="rotate(-35 12 12)"><rect x="3" y="8" width="18" height="9" rx="2" fill="%23f4a6b7" stroke="%23222222" stroke-width="1.2"/><rect x="3" y="8" width="7" height="9" rx="2" fill="%23e8e8e8" stroke="%23222222" stroke-width="1.2"/></g></svg>') 4 20, cell !important;
+    }
+    .su-cross-cursor { cursor: crosshair !important; }
+
+    #su-inference-tooltip {
+      display: none;
+      position: fixed;
+      pointer-events: none;
+      z-index: 99999;
+      background: #ffffd8;
+      border: 1px solid #707050;
+      padding: 2px 6px;
+      font-family: Tahoma, Arial, sans-serif;
+      font-size: 11px;
+      color: #111111;
+      box-shadow: 1px 2px 4px rgba(0,0,0,0.25);
+      border-radius: 2px;
+      white-space: nowrap;
+      line-height: 1.2;
+    }
+  </style>
+</head>
+<body>
+  <div id="welcome-screen">
+    <div id="welcome-dialog">
+      <div class="welcome-titlebar">
+        <span class="welcome-titlebar-icon">
+          <svg viewBox="0 0 24 24"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" /><line x1="12" y1="3" x2="12" y2="12" /><line x1="4" y1="7.5" x2="12" y2="12" /><line x1="20" y1="7.5" x2="12" y2="12" /></svg>
+        </span>
+        <span>Bem-vindo(a) ao Skape</span>
+        <button id="welcome-close-btn" title="Fechar" aria-label="Fechar" onclick="const ws=document.getElementById('welcome-screen');if(ws){ws.classList.add('hidden');ws.style.display='none';}">&times;</button>
+      </div>
+      <div class="welcome-body">
+        <nav class="welcome-sidebar">
+          <div>
+            <div class="welcome-nav-item active">
+              <svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7" /><path d="M6 10v9h12v-9" /></svg>
+              <span>Pagina Inicial</span>
+            </div>
+            <div class="welcome-nav-item disabled" title="Em breve">
+              <svg viewBox="0 0 24 24"><path d="M3 6c3-1.3 6-1.3 9 0c3-1.3 6-1.3 9 0v12c-3-1.3-6-1.3-9 0c-3-1.3-6-1.3-9 0z" /><line x1="12" y1="6" x2="12" y2="18" /></svg>
+              <span>Aprender</span>
+            </div>
+          </div>
+          <div class="welcome-nav-footer" title="Em breve">
+            <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="1" /><circle cx="8" cy="12" r="2" /><line x1="13" y1="10" x2="18" y2="10" /><line x1="13" y1="14" x2="18" y2="14" /></svg>
+            <span>Licenca</span>
+          </div>
+        </nav>
+
+        <div class="welcome-main">
+          <div class="welcome-header">
+            <h1>PAGINA INICIAL</h1>
+          </div>
+
+          <div class="welcome-section" id="welcome-autosave-section" style="display:none">
+            <div class="welcome-section-header">
+              <h2>Recuperar sessão não salva</h2>
+            </div>
+            <div class="welcome-recent-grid" id="welcome-autosave-grid"></div>
+          </div>
+
+          <div class="welcome-section">
+            <div class="welcome-section-header">
+              <h2>Criar novo modelo</h2>
+              <span class="welcome-link disabled" title="Em breve">Mais modelos</span>
+            </div>
+            <div id="welcome-error-msg" style="display: none; color: #C0392B; padding: 8px 12px; margin-bottom: 12px; background: #FDE8E8; border: 1px solid #F8B4B4; border-radius: 4px; font-size: 12px; font-weight: 500;"></div>
+            <div class="welcome-template-grid" id="welcome-template-grid">
+              <div class="welcome-template-card" data-template-id="simple_meters">
+                <div class="welcome-template-thumb"><svg viewBox="0 0 24 24"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" /><line x1="12" y1="3" x2="12" y2="12" /><line x1="4" y1="7.5" x2="12" y2="12" /><line x1="20" y1="7.5" x2="12" y2="12" /></svg></div>
+                <div class="welcome-template-label">Simples<small>Metros</small></div>
+              </div>
+              <div class="welcome-template-card" data-template-id="simple_inches">
+                <div class="welcome-template-thumb"><svg viewBox="0 0 24 24"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" /><line x1="12" y1="3" x2="12" y2="12" /><line x1="4" y1="7.5" x2="12" y2="12" /><line x1="20" y1="7.5" x2="12" y2="12" /></svg></div>
+                <div class="welcome-template-label">Simples<small>Polegadas</small></div>
+              </div>
+              <div class="welcome-template-card" data-template-id="visualization_inches">
+                <div class="welcome-template-thumb"><svg viewBox="0 0 24 24"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" /><line x1="12" y1="3" x2="12" y2="12" /><line x1="4" y1="7.5" x2="12" y2="12" /><line x1="20" y1="7.5" x2="12" y2="12" /></svg></div>
+                <div class="welcome-template-label">Visualizacao<small>Polegadas</small></div>
+              </div>
+              <div class="welcome-template-card" data-template-id="visualization_millimeters">
+                <div class="welcome-template-thumb"><svg viewBox="0 0 24 24"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" /><line x1="12" y1="3" x2="12" y2="12" /><line x1="4" y1="7.5" x2="12" y2="12" /><line x1="20" y1="7.5" x2="12" y2="12" /></svg></div>
+                <div class="welcome-template-label">Visualizacao<small>Milimetros</small></div>
+              </div>
+              <div class="welcome-template-card" data-template-id="architectural_inches">
+                <div class="welcome-template-thumb"><svg viewBox="0 0 24 24"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" /><line x1="12" y1="3" x2="12" y2="12" /><line x1="4" y1="7.5" x2="12" y2="12" /><line x1="20" y1="7.5" x2="12" y2="12" /></svg></div>
+                <div class="welcome-template-label">Arquitetura<small>Polegadas</small></div>
+              </div>
+              <div class="welcome-template-card" data-template-id="architectural_millimeters">
+                <div class="welcome-template-thumb"><svg viewBox="0 0 24 24"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" /><line x1="12" y1="3" x2="12" y2="12" /><line x1="4" y1="7.5" x2="12" y2="12" /><line x1="20" y1="7.5" x2="12" y2="12" /></svg></div>
+                <div class="welcome-template-label">Arquitetura<small>Milimetros</small></div>
+              </div>
+            </div>
+          </div>
+
+          <button class="welcome-open-btn" id="welcome-open-btn">
+            Abrir arquivo <span class="caret">&#9662;</span>
+          </button>
+          <div id="welcome-open-row">
+            <button id="welcome-choose-file-btn" type="button" title="Abre o seletor nativo de arquivos do Windows. O navegador nao informa o caminho original por seguranca, entao 'Salvar' vai pedir um caminho (Salvar Como) na primeira vez.">Escolher arquivo... (seletor do Windows)</button>
+            <input id="welcome-path-input" type="text" placeholder="ou cole o caminho completo: C:\caminho\para\arquivo.skp" />
+            <button id="welcome-open-confirm-btn">Abrir</button>
+            <button id="welcome-open-binary-btn" style="background: #2e7d32; border-color: #1b5e20;" title="Abre via Leitor Nativo (Pure Python / Zero DLL) com UVs e Materiais PBR">⚡ Zero DLL</button>
+          </div>
+
+          <div class="welcome-section">
+            <div class="welcome-section-header">
+              <h2>Arquivos recentes</h2>
+            </div>
+            <div class="welcome-recent-grid" id="welcome-recent-grid"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="viewport"></div>
+
+  <div id="menu-bar">
+    <div class="menu-top-item" data-menu="arquivo">
+      Arquivo
+      <div class="menu-dropdown">
+        <div class="menu-dropdown-item" data-action="new"><span>Novo</span><span class="menu-dropdown-shortcut">Ctrl+N</span></div>
+        <div class="menu-dropdown-item" data-action="new-from-template"><span>Novo a partir de um modelo...</span></div>
+        <div class="menu-dropdown-item" data-action="open"><span>Abrir...</span><span class="menu-dropdown-shortcut">Ctrl+O</span></div>
+        <div class="menu-dropdown-item" data-action="open-binary"><span>Abrir via Leitor Nativo (Zero DLL)...</span><span class="menu-dropdown-shortcut">⚡</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" data-action="save"><span>Salvar</span><span class="menu-dropdown-shortcut">Ctrl+S</span></div>
+        <div class="menu-dropdown-item" data-action="save-as"><span>Salvar como...</span></div>
+        <div class="menu-dropdown-item disabled"><span>Salvar uma cópia como...</span></div>
+        <div class="menu-dropdown-item disabled"><span>Salvar como modelo...</span></div>
+        <div class="menu-dropdown-item disabled"><span>Reverter</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item disabled" title="Depende de conta/API na nuvem da Trimble -- fora de escopo"><span>Trimble Connect</span><span class="menu-dropdown-shortcut">&#9656;</span></div>
+        <div class="menu-dropdown-item disabled" title="Depende de conta/API na nuvem da Trimble -- fora de escopo"><span>3D Warehouse</span><span class="menu-dropdown-shortcut">&#9656;</span></div>
+        <div class="menu-dropdown-item disabled"><span>Importar...</span></div>
+        <div class="menu-dropdown-item" data-action="export-obj"><span>Exportar &gt; Modelo 3D (.obj)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-glb"><span>Exportar &gt; Modelo glTF 2.0 (.glb)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-ifc"><span>Exportar &gt; Modelo BIM IFC4 (.ifc)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-cutlist"><span>Exportar &gt; Lista de Corte (.xlsx)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-drawing-2d"><span>Exportar &gt; Desenho Técnico 2D (.svg)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-assembly-manual"><span>Exportar &gt; Manual de Montagem HTML...</span></div>
+        <div class="menu-dropdown-item" data-action="export-executive-pdf"><span>Exportar &gt; Proposta Executiva (.pdf)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-cam-dxf"><span>Exportar &gt; Arquivo para CNC/Laser (.dxf)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-point-cloud"><span>Exportar &gt; Nuvem de Pontos LiDAR (.xyz)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-qr-tag"><span>Exportar &gt; Placa Patrimonial com QR Code (.svg)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-art-pdf"><span>Exportar &gt; Minuta de ART / RRT (.pdf)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-technical-sketch"><span>Exportar &gt; Esboço Arquitetônico NPR (.svg)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-inspection-checklist"><span>Exportar &gt; Ficha de Inspeção de Campo (.html)...</span></div>
+        <div class="menu-dropdown-item" data-action="export-zebra-label"><span>Exportar &gt; Etiqueta Térmica Zebra (.zpl)...</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item disabled"><span>Enviar para o LayOut...</span></div>
+        <div class="menu-dropdown-item disabled"><span>Imprimir...</span><span class="menu-dropdown-shortcut">Ctrl+P</span></div>
+      </div>
+    </div>
+    <div class="menu-top-item" data-menu="editar">
+      Editar
+      <div class="menu-dropdown">
+        <div class="menu-dropdown-item" id="menu-item-undo" data-action="action-undo"><span>Desfazer</span><span class="menu-dropdown-shortcut">Ctrl+Z</span></div>
+        <div class="menu-dropdown-item" id="menu-item-redo" data-action="action-redo"><span>Refazer</span><span class="menu-dropdown-shortcut">Ctrl+Y</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" id="menu-item-cut" data-action="action-cut"><span>Recortar</span><span class="menu-dropdown-shortcut">Ctrl+X</span></div>
+        <div class="menu-dropdown-item" id="menu-item-copy" data-action="action-copy"><span>Copiar</span><span class="menu-dropdown-shortcut">Ctrl+C</span></div>
+        <div class="menu-dropdown-item" id="menu-item-paste" data-action="action-paste"><span>Colar</span><span class="menu-dropdown-shortcut">Ctrl+V</span></div>
+        <div class="menu-dropdown-item" data-action="delete"><span>Excluir</span><span class="menu-dropdown-shortcut">Del</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item disabled"><span>Selecionar tudo</span><span class="menu-dropdown-shortcut">Ctrl+A</span></div>
+        <div class="menu-dropdown-item disabled"><span>Selecionar nenhum</span><span class="menu-dropdown-shortcut">Ctrl+T</span></div>
+        <div class="menu-dropdown-item disabled"><span>Inverter Seleção</span><span class="menu-dropdown-shortcut">Ctrl+Shift+I</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" data-action="action-hide"><span>Ocultar</span><span class="menu-dropdown-shortcut">H</span></div>
+        <div class="menu-dropdown-item has-submenu"><span>Reexibir</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="unhide-all"><span>Tudo</span></div>
+            <div class="menu-dropdown-item" data-action="unhide-last"><span>Último</span></div>
+            <div class="menu-dropdown-item" data-action="unhide-selection"><span>Seleção</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item" data-action="remove-hidden"><span>Remover ocultos...</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item has-submenu"><span>Inverter ao longo de</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="flip-red"><span>Eixo Vermelho</span></div>
+            <div class="menu-dropdown-item" data-action="flip-green"><span>Eixo Verde</span></div>
+            <div class="menu-dropdown-item" data-action="flip-blue"><span>Eixo Azul</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item has-submenu"><span>Interseccionar faces</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="intersect-model"><span>Com o modelo</span></div>
+            <div class="menu-dropdown-item" data-action="intersect-selection"><span>Com a seleção</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item" data-action="weld-edges"><span>Soldar arestas</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item disabled"><span>Criar componente...</span><span class="menu-dropdown-shortcut">G</span></div>
+        <div class="menu-dropdown-item" data-action="rect-as-group" title="Marca a opcao 'Criar como grupo' do painel de Retângulo -- SUGroupCreate/SUEntitiesAddGroup reais"><span>Criar grupo</span></div>
+      </div>
+    </div>
+    <div class="menu-top-item" data-menu="visualizar">
+      Visualizar
+      <div class="menu-dropdown">
+        <div class="menu-dropdown-item disabled"><span>Barras de ferramentas...</span></div>
+        <div class="menu-dropdown-item disabled"><span>Guias de cena</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item disabled"><span>Geometria oculta</span></div>
+        <div class="menu-dropdown-item disabled"><span>Objetos ocultos</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" id="menu-item-section-planes" data-action="toggle-section-planes"><span><span class="menu-check">&#10003;</span>Planos de seção</span></div>
+        <div class="menu-dropdown-item" id="menu-item-section-reverse" data-action="reverse-section-cut"><span>Inverter corte de seção</span></div>
+        <div class="menu-dropdown-item disabled"><span>Preenchimento de seção</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item is-checked" id="menu-item-axes" data-action="toggle-axes"><span><span class="menu-check">&#10003;</span>Eixos</span></div>
+        <div class="menu-dropdown-item disabled"><span>Guias</span></div>
+        <div class="menu-dropdown-item disabled"><span>Comentários</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" id="menu-item-shadows" data-action="toggle-shadows"><span><span class="menu-check">&#10003;</span>Sombras</span></div>
+        <div class="menu-dropdown-item" id="menu-item-fog" data-action="toggle-fog"><span><span class="menu-check">&#10003;</span>Névoa</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item has-submenu"><span>Estilo de aresta</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" id="menu-item-edges" data-action="toggle-edges"><span><span class="menu-check">&#10003;</span>Bordas</span></div>
+            <div class="menu-dropdown-item" id="menu-item-back-edges" data-action="toggle-back-edges"><span><span class="menu-check">&#10003;</span>Bordas traseiras</span><span class="menu-dropdown-shortcut">K</span></div>
+            <div class="menu-dropdown-item is-checked" id="menu-item-profiles" data-action="toggle-profiles"><span><span class="menu-check">&#10003;</span>Perfis</span></div>
+            <div class="menu-dropdown-item" id="menu-item-depth-cue" data-action="toggle-depth-cue"><span><span class="menu-check">&#10003;</span>Profundidade</span></div>
+            <div class="menu-dropdown-item" id="menu-item-extensions" data-action="toggle-extensions"><span><span class="menu-check">&#10003;</span>Extensões</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item has-submenu"><span>Estilo de face</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" id="menu-item-face-xray" data-action="face-style-xray"><span><span class="menu-check">&#10003;</span>Raios X</span></div>
+            <div class="menu-dropdown-item disabled"><span>Oclusão ambiental</span></div>
+            <div class="menu-dropdown-item" id="menu-item-face-wireframe" data-action="face-style-wireframe"><span><span class="menu-check">&#10003;</span>Grade de linhas</span></div>
+            <div class="menu-dropdown-item" id="menu-item-face-hidden-line" data-action="face-style-hidden-line"><span><span class="menu-check">&#10003;</span>Linha oculta</span></div>
+            <div class="menu-dropdown-item" id="menu-item-face-flat" data-action="face-style-flat"><span><span class="menu-check">&#10003;</span>Sombreado</span></div>
+            <div class="menu-dropdown-item is-checked" id="menu-item-face-textured" data-action="face-style-textured"><span><span class="menu-check">&#10003;</span>Sombreado com texturas</span></div>
+            <div class="menu-dropdown-item" id="menu-item-face-monochrome" data-action="face-style-monochrome"><span><span class="menu-check">&#10003;</span>Monocromático</span></div>
+            <div class="menu-dropdown-item disabled"><span>Materiais fotorrealistas</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item disabled"><span>Editar componente</span><span class="menu-dropdown-shortcut">&#9656;</span></div>
+        <div class="menu-dropdown-item disabled"><span>Animação</span><span class="menu-dropdown-shortcut">&#9656;</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item disabled"><span>Norte verdadeiro</span></div>
+        <div class="menu-dropdown-item disabled"><span>Alfinete de localização</span></div>
+      </div>
+    </div>
+    <div class="menu-top-item" data-menu="camera">
+      Câmera
+      <div class="menu-dropdown">
+        <div class="menu-dropdown-item disabled"><span>Anterior</span></div>
+        <div class="menu-dropdown-item disabled"><span>Próximo</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item has-submenu"><span>Exibições padrão</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="view-alto"><span>Alto</span></div>
+            <div class="menu-dropdown-item" data-action="view-inferior"><span>Inferior</span></div>
+            <div class="menu-dropdown-item" data-action="view-frontal"><span>Frontal</span></div>
+            <div class="menu-dropdown-item" data-action="view-posterior"><span>Posterior</span></div>
+            <div class="menu-dropdown-item" data-action="view-esquerda"><span>Esquerda</span></div>
+            <div class="menu-dropdown-item" data-action="view-direita"><span>Direita</span></div>
+            <div class="menu-dropdown-item" data-action="view-iso"><span>Iso</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" id="menu-item-proj-parallel" data-action="projection-parallel"><span><span class="menu-check">&#10003;</span>Projeção paralela</span></div>
+        <div class="menu-dropdown-item is-checked" id="menu-item-proj-perspective" data-action="projection-perspective"><span><span class="menu-check">&#10003;</span>Perspectiva</span></div>
+        <div class="menu-dropdown-item" id="menu-item-proj-twopoint" data-action="projection-two-point"><span><span class="menu-check">&#10003;</span>Perspectiva de dois pontos</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item disabled"><span>Adaptar à nova foto...</span></div>
+        <div class="menu-dropdown-item disabled"><span>Editar Foto adaptada</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item disabled" title="Equivalente ja disponivel via mouse: arrastar com botao esquerdo"><span>Orbitar</span><span class="menu-dropdown-shortcut">O</span></div>
+        <div class="menu-dropdown-item disabled" title="Equivalente ja disponivel via mouse: arrastar com botao direito"><span>Panorâmica</span><span class="menu-dropdown-shortcut">H</span></div>
+        <div class="menu-dropdown-item disabled" title="Equivalente ja disponivel via mouse: roda do mouse"><span>Zoom</span><span class="menu-dropdown-shortcut">Z</span></div>
+        <div class="menu-dropdown-item" data-action="field-of-view"><span>Campo de visão...</span></div>
+        <div class="menu-dropdown-item disabled"><span>Janela de zoom</span><span class="menu-dropdown-shortcut">Ctrl+Shift+W</span></div>
+        <div class="menu-dropdown-item disabled"><span>Modelo centralizado</span><span class="menu-dropdown-shortcut">Ctrl+Shift+E</span></div>
+        <div class="menu-dropdown-item disabled"><span>Zoom na foto</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" data-action="camera-position"><span>Posicionar a câmera</span></div>
+        <div class="menu-dropdown-item" id="menu-item-walk" data-action="camera-walk" title="Modo Primeira Pessoa: Clique para travar o mouse e use W/A/S/D para andar"><span>Percorrer</span></div>
+        <div class="menu-dropdown-item" id="menu-item-look" data-action="camera-look" title="Girar a visão do observador sem mover a posição dos pés"><span>Girar</span></div>
+        <div class="menu-dropdown-item disabled"><span>Iglu de imagens</span><span class="menu-dropdown-shortcut">I</span></div>
+      </div>
+    </div>
+    <div class="menu-top-item" data-menu="desenho">
+      Desenho
+      <div class="menu-dropdown">
+        <div class="menu-dropdown-item has-submenu"><span>Linhas</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="mod-linha" title="Linha no desenho (núcleo de topologia): clique os pontos; Enter termina"><span>Linha</span></div>
+            <div class="menu-dropdown-item" data-action="mod-mao_livre" title="Mão livre: segure e arraste (tolerância no campo valor do painel)"><span>Mão livre</span></div>
+            <div class="menu-dropdown-item" data-action="mod-bezier" title="Curva de Bézier: clique os pontos de controle; Enter desenha"><span>Curva de Bézier</span></div>
+            <div class="menu-dropdown-item" data-action="tool-line" title="Linhas com inferência de eixos e snapping sobre a cena aberta (L)"><span>Linha da cena aberta</span><span class="menu-dropdown-shortcut">L</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item has-submenu"><span>Arcos</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="mod-arco" title="Arco por centro, início e fim"><span>Arco (centro)</span></div>
+            <div class="menu-dropdown-item" data-action="mod-arco_corda" title="Arco por corda e flecha"><span>Arco 2 pontos</span></div>
+            <div class="menu-dropdown-item" data-action="mod-arco_3pontos" title="Arco por início, meio e fim"><span>Arco 3 pontos</span></div>
+            <div class="menu-dropdown-item" data-action="mod-setor" title="Pizza: arco fechado pelos dois raios"><span>Pizza (setor)</span></div>
+            <div class="menu-dropdown-item" data-action="mod-fatia" title="Segmento circular: arco fechado pela corda"><span>Fatia (segmento)</span></div>
+            <div class="menu-dropdown-item" data-action="draw-arc" title="Arco sobre a cena aberta"><span>Arco da cena aberta</span><span class="menu-dropdown-shortcut">A</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item has-submenu"><span>Formas</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="mod-retangulo" title="Retângulo no desenho: dois cantos opostos"><span>Retângulo</span><span class="menu-dropdown-shortcut">R</span></div>
+            <div class="menu-dropdown-item" data-action="mod-retangulo_rotacionado" title="Retângulo rotacionado: lado em qualquer direção e largura"><span>Retângulo rotacionado</span></div>
+            <div class="menu-dropdown-item" data-action="mod-circulo" title="Círculo: centro e raio"><span>Círculo</span><span class="menu-dropdown-shortcut">C</span></div>
+            <div class="menu-dropdown-item" data-action="mod-poligono" title="Polígono: centro e vértice (lados no campo da barra)"><span>Polígono</span></div>
+            <div class="menu-dropdown-item" data-action="draw-rectangle" title="Cria uma face retangular real no chao da cena aberta"><span>Retângulo (cena aberta)</span></div>
+            <div class="menu-dropdown-item" data-action="draw-circle" title="Cria um Círculo B-Rep (Frente 14)"><span>Círculo (cena aberta)</span></div>
+            <div class="menu-dropdown-item" data-action="draw-box" title="Cria um Sólido 3D Manifold (Frente 13)"><span>Bloco 3D (Push-Pull)</span><span class="menu-dropdown-shortcut">P</span></div>
+            <div class="menu-dropdown-item" data-action="draw-cylinder" title="Cria um Cilindro/Poste 3D (Frente 14)"><span>Cilindro 3D</span></div>
+            <div class="menu-dropdown-item" data-action="draw-hip-roof" title="Telhado 4 Águas Paramétrico"><span>Telhado 4 Águas</span></div>
+            <div class="menu-dropdown-item" data-action="draw-spiral-tube" title="Tobogã Espiral 3D"><span>Tobogã Espiral</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item has-submenu"><span>Caixa de Areia (Sandbox)</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="draw-terrain"><span>Gerar Terreno Sandbox (Grid TIN)</span></div>
+            <div class="menu-dropdown-item" data-action="import-dxf"><span>Importar Planta CAD DXF...</span></div>
+            <div class="menu-dropdown-item" data-action="import-obj"><span>Importar Malha OBJ...</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="menu-top-item" data-menu="ferramentas">
+      Ferramentas
+      <div class="menu-dropdown">
+        <div class="menu-dropdown-item" data-action="tool-select" title="Modo padrao: clique numa peca pra selecionar (gizmo de edicao)"><span>Selecionar</span><span class="menu-dropdown-shortcut">Espaço</span></div>
+        <div class="menu-dropdown-item" data-action="tool-lasso" title="Va clicando em varias pecas pra selecionar em lote (destacadas com caixa laranja); Excluir (Del) exclui todas de verdade"><span>Laço</span><span class="menu-dropdown-shortcut">Shift+Espaço</span></div>
+        <div class="menu-dropdown-item" data-action="tool-erase" title="Clique numa peca pra excluir na hora -- mesmo caminho real de Editar > Excluir (SUEntitiesErase), so sem precisar selecionar primeiro"><span>Apagar</span><span class="menu-dropdown-shortcut">E</span></div>
+        <div class="menu-dropdown-item" data-action="tool-paint" title="Clique numa peca pra aplicar a cor escolhida no painel -- material real via SUMaterialCreate/SUDrawingElementSetMaterial"><span>Pintura</span><span class="menu-dropdown-shortcut">B</span></div>
+        <div class="menu-dropdown-item" data-action="tool-paint-face" title="Clique numa FACE (nao a peca inteira) pra aplicar a cor escolhida no painel -- SUFaceSetFrontMaterial, muda a definicao e afeta todas as instancias dela no arquivo"><span>Pintura por face</span></div>
+        <div class="menu-dropdown-item" data-action="tool-tag" title="Clique numa peca pra aplicar a etiqueta digitada no painel -- Tag real via SULayerCreate/SUDrawingElementSetLayer"><span>Etiqueta</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" data-action="tool-translate" title="Equivalente ao botao/atalho W ja existente no painel de edicao"><span>Mover</span><span class="menu-dropdown-shortcut">M</span></div>
+        <div class="menu-dropdown-item" data-action="tool-rotate" title="Equivalente ao botao/atalho E ja existente no painel de edicao"><span>Rotar</span><span class="menu-dropdown-shortcut">Q</span></div>
+        <div class="menu-dropdown-item" data-action="tool-scale" title="Equivalente ao botao/atalho R ja existente no painel de edicao"><span>Escala</span><span class="menu-dropdown-shortcut">S</span></div>
+        <div class="menu-dropdown-item" data-action="tool-mirror" title="Espelha a geometria com matriz de Householder"><span>Espelhar (Mirror)</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" data-action="tool-pushpull" title="Extrude uma face para sólido 3D (Push/Pull - Frente 24)"><span>Empurrar/Puxar</span><span class="menu-dropdown-shortcut">P</span></div>
+        <div class="menu-dropdown-item" data-action="tool-follow-me" title="Extrusão 3D ao longo de caminho"><span>Siga-me (Follow Me)</span></div>
+        <div class="menu-dropdown-item" data-action="tool-offset" title="Deslocamento paralelo equidistante de contorno"><span>Equidistância (Offset)</span><span class="menu-dropdown-shortcut">F</span></div>
+        <div class="menu-dropdown-item has-submenu"><span>Ferramentas de Sólidos</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="solid-union"><span>União</span></div>
+            <div class="menu-dropdown-item" data-action="solid-subtract"><span>Subtração (Booleana CSG)</span></div>
+            <div class="menu-dropdown-item" data-action="solid-intersect"><span>Interseção</span></div>
+            <div class="menu-dropdown-item" data-action="solid-trim"><span>Aparar</span></div>
+            <div class="menu-dropdown-item" data-action="solid-split"><span>Dividir</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" data-action="tool-measure" title="Dois cliques na cena medem a distancia real (metros) entre os dois pontos, mostrada na barra de status"><span>Fita métrica</span><span class="menu-dropdown-shortcut">T</span></div>
+        <div class="menu-dropdown-item" data-action="tool-protractor" title="Tres cliques (vertice + 2 lados) medem o angulo real entre eles, mostrado na barra de status"><span>Transferidor</span></div>
+        <div class="menu-dropdown-item" data-action="tool-axes" title="3 cliques (origem, direcao X, direcao Y) redefinem os eixos locais da peca clicada"><span>Eixos</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" data-action="tool-dimension" title="Dois cliques criam uma cota 3D real e persistente"><span>Dimensões</span></div>
+        <div class="menu-dropdown-item" data-action="tool-text" title="Arma o modo Texto"><span>Texto</span></div>
+        <div class="menu-dropdown-item" data-action="tool-text3d" title="Extrusao real de fonte em malha (THREE.TextGeometry)"><span>Texto 3D</span></div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item has-submenu" title="Corta de verdade a geometria usando THREE.Plane/clipping nativo do WebGL"><span>Plano de seção</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="tool-section"><span>Criar plano (clique na altura)</span></div>
+            <div class="menu-dropdown-item" data-action="section-clear"><span>Remover plano de seção</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" data-action="dialog-native-tools"><span>Painel Geral de Ferramentas Nativas...</span></div>
+      </div>
+    </div>
+    <div class="menu-top-item" data-menu="janela">
+      Janela
+      <div class="menu-dropdown">
+        <div class="menu-dropdown-item has-submenu"><span>Bandeja padrão</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item is-checked" id="menu-item-tray-entity-info" data-action="toggle-tray-entity-info"><span><span class="menu-check">&#10003;</span>Informações da entidade</span></div>
+            <div class="menu-dropdown-item is-checked" id="menu-item-tray-tags" data-action="toggle-tray-tags"><span><span class="menu-check">&#10003;</span>Etiquetas</span></div>
+            <div class="menu-dropdown-item is-checked" id="menu-item-tray-outliner" data-action="toggle-tray-outliner"><span><span class="menu-check">&#10003;</span>Estrutura</span></div>
+            <div class="menu-dropdown-item is-checked" id="menu-item-tray-scenes" data-action="toggle-tray-scenes"><span><span class="menu-check">&#10003;</span>Cenas</span></div>
+            <div class="menu-dropdown-item is-checked" id="menu-item-tray-styles" data-action="toggle-tray-styles"><span><span class="menu-check">&#10003;</span>Estilos</span></div>
+            <div class="menu-dropdown-item" id="menu-item-tray-shadows" data-action="toggle-shadows"><span><span class="menu-check">&#10003;</span>Sombras</span></div>
+            <div class="menu-dropdown-item" id="menu-item-tray-fog" data-action="toggle-fog"><span><span class="menu-check">&#10003;</span>Névoa</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" data-action="model-info"><span>Informações do modelo</span></div>
+      </div>
+    </div>
+    <div class="menu-top-item" data-menu="extensoes">
+      Extensões
+      <div class="menu-dropdown">
+        <div class="menu-dropdown-item has-submenu"><span>BIM &amp; Orçamento</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="dialog-bim"><span>Orçamento SINAPI &amp; Quantitativos (BOM)...</span></div>
+            <div class="menu-dropdown-item" data-action="dialog-exploded"><span>Desmontador (Vista Explodida)...</span></div>
+            <div class="menu-dropdown-item" data-action="dialog-advanced-engineering"><span>Cronograma 4D &amp; Gestão COBie...</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item has-submenu"><span>Fabricação &amp; Marcenaria</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="dialog-engineering"><span>Nesting 1D Otimizado (Corte de Barras)...</span></div>
+            <div class="menu-dropdown-item" data-action="export-cutlist"><span>Lista de Corte (.xlsx)...</span></div>
+            <div class="menu-dropdown-item" data-action="export-cam-dxf"><span>Exportar Usinagem CNC CAM (.dxf)...</span></div>
+            <div class="menu-dropdown-item" data-action="dialog-assembly"><span>Etapas do Manual de Montagem 3D...</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item has-submenu"><span>Auditorias &amp; Normas (NBR)</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="dialog-safety"><span>Auditoria NBR 15575 (Desempenho Estrutural)...</span></div>
+            <div class="menu-dropdown-item" data-action="export-art-pdf"><span>Emitir Minuta de ART / RRT (.pdf)...</span></div>
+            <div class="menu-dropdown-item" data-action="export-inspection-checklist"><span>Ficha de Inspeção de Campo (.html)...</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item has-submenu"><span>Engenharia Estrutural &amp; Mecânica</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="dialog-engineering"><span>Cálculo Estrutural NBR 7190 (Madeira)...</span></div>
+            <div class="menu-dropdown-item" data-action="dialog-advanced-engineering"><span>Tombamento, Espessura e Parafusos...</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item has-submenu"><span>Sustentabilidade &amp; Ambiente</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="dialog-solar"><span>Estudo Solar &amp; Trajetória Heliodon...</span></div>
+            <div class="menu-dropdown-item" data-action="dialog-environment"><span>Carbono Neutro &amp; Simulação de Vento...</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-item has-submenu"><span>Infraestrutura &amp; Instalações</span><span class="menu-dropdown-shortcut">&#9656;</span>
+          <div class="menu-dropdown">
+            <div class="menu-dropdown-item" data-action="dialog-infra"><span>Muro de Arrimo, Esgoto e Drenagem...</span></div>
+            <div class="menu-dropdown-item" data-action="dialog-mep"><span>Instalações Prediais MEP &amp; Energia...</span></div>
+          </div>
+        </div>
+        <div class="menu-dropdown-sep"></div>
+        <div class="menu-dropdown-item" data-action="dialog-native-tools"><span>Ferramentas Nativas Oficiais do SketchUp...</span></div>
+      </div>
+    </div>
+    <div class="menu-top-item" data-menu="ajuda">
+      Ajuda
+      <div class="menu-dropdown">
+        <div class="menu-dropdown-item" data-action="welcome" title="Reabre a Pagina Inicial real (mesma tela da Fase 6)"><span>Bem-vindo ao SketchUp...</span></div>
+        <div class="menu-dropdown-item disabled"><span>Central de Ajuda</span></div>
+        <div class="menu-dropdown-item disabled"><span>Entre em contato conosco</span></div>
+        <div class="menu-dropdown-item disabled"><span>Gerenciar licença</span></div>
+        <div class="menu-dropdown-item disabled"><span>Verificar se há atualização</span></div>
+        <div class="menu-dropdown-item" data-action="about"><span>Sobre o Skape...</span></div>
+        <div class="menu-dropdown-item disabled"><span>Buscar no SketchUp</span><span class="menu-dropdown-shortcut">Shift+S</span></div>
+        <div class="menu-dropdown-item disabled"><span>Fazer login</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="top-toolbar">
+    <div class="toolbar-group">
+      <button class="toolbar-btn view-btn" data-view="alto" title="Vista de Topo" aria-label="Vista de Topo">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" /><circle cx="12" cy="12" r="1.2" fill="currentColor" /></svg>
+      </button>
+      <button class="toolbar-btn view-btn" data-view="frontal" title="Vista de Frente" aria-label="Vista de Frente">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" /><line x1="4" y1="16" x2="20" y2="16" /></svg>
+      </button>
+      <button class="toolbar-btn view-btn" data-view="direita" title="Vista Lateral" aria-label="Vista Lateral">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" /><line x1="8" y1="4" x2="8" y2="20" /></svg>
+      </button>
+      <button class="toolbar-btn view-btn" data-view="iso" title="Vista Isometrica" aria-label="Vista Isometrica">
+        <svg viewBox="0 0 24 24"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" /><line x1="12" y1="3" x2="12" y2="12" /><line x1="4" y1="7.5" x2="12" y2="12" /><line x1="20" y1="7.5" x2="12" y2="12" /></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn" id="toolbar-undo-btn" title="Desfazer (Ctrl+Z)" aria-label="Desfazer">
+        <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 20v-7a4 4 0 0 0-4-4H4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="toolbar-btn" id="toolbar-redo-btn" title="Refazer (Ctrl+Y)" aria-label="Refazer">
+        <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 20v-7a4 4 0 0 1 4-4h12" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn" id="toolbar-align-view-btn" title="Alinhar Câmera Perpendicular à Face Selecionada (Frente 82)" aria-label="Alinhar Câmera">
+        <svg viewBox="0 0 24 24"><polygon points="3,6 12,2 21,6 12,10" fill="none" stroke="currentColor" stroke-width="1.6"/><line x1="12" y1="10" x2="12" y2="22" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="22" r="2" fill="currentColor"/></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn" id="toolbar-clash-btn" title="Auditoria de Colisões Físicas / Clash Detection (Frente 89)" aria-label="Auditoria de Colisões">
+        <svg viewBox="0 0 24 24"><circle cx="9" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="15" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><line x1="12" y1="8" x2="12" y2="16" stroke="#e53e3e" stroke-width="2"/></svg>
+      </button>
+      <button class="toolbar-btn" id="toolbar-mass-btn" title="Propriedades Físicas, Volume e Centro de Gravidade (Frente 90)" aria-label="Propriedades Físicas">
+        <svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="3" fill="#3182ce"/><line x1="12" y1="3" x2="12" y2="6" stroke="currentColor" stroke-width="1.6"/></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn" id="toolbar-save-btn" title="Salvar" aria-label="Salvar">
+        <svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z" /><rect x="8" y="4" width="7" height="5" /><rect x="7" y="14" width="10" height="6" /></svg>
+      </button>
+    </div>
+  </div>
+
+  <div id="tools-toolbar">
+    <div class="toolbar-group">
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="select" data-action="tool-select" title="Selecionar (Espaço)" aria-label="Selecionar">
+        <svg viewBox="0 0 24 24"><path d="M6 3l12 9-5 1.2L16 19l-2.4 1L11 14.5 7 17z" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="erase" data-action="tool-erase" title="Apagar (E)" aria-label="Apagar">
+        <svg viewBox="0 0 24 24"><rect x="4" y="12" width="16" height="7" rx="1" transform="rotate(-15 12 12)" /><line x1="7" y1="12" x2="14" y2="5" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="paint" data-action="tool-paint" title="Pintura (B)" aria-label="Pintura">
+        <svg viewBox="0 0 24 24"><path d="M6 4l9 9-4 4-9-9z" /><path d="M14 6l4 4" /><path d="M8 16c-2 2-2 4 0 4s2-2 0-4z" /></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="rect" data-action="tool-rect" title="Retângulo (R)" aria-label="Retângulo">
+        <svg viewBox="0 0 24 24"><rect x="5" y="7" width="14" height="10" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="line" data-action="tool-line" title="Linha (L)" aria-label="Linha">
+        <svg viewBox="0 0 24 24"><line x1="5" y1="19" x2="19" y2="5" /><circle cx="5" cy="19" r="1.4" fill="currentColor" /><circle cx="19" cy="5" r="1.4" fill="currentColor" /></svg>
+      </button>
+      <button class="toolbar-btn disabled" title="Arcos (fora de escopo)" aria-label="Arcos" disabled>
+        <svg viewBox="0 0 24 24"><path d="M4 18c2-9 14-9 16 0" /></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="pushpull" data-action="tool-pushpull" title="Empurrar/Puxar Face (P)" aria-label="Push/Pull">
+        <svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="10" /><path d="M12 2v8M9 5l3-3 3 3" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="circle" data-action="draw-circle" title="Círculo / Cilindro (C)" aria-label="Círculo">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="rgba(60,127,177,0.15)" stroke="currentColor" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-action="draw-box" title="Criar Bloco 3D / Push-Pull (Frente 13)" aria-label="Bloco 3D">
+        <svg viewBox="0 0 24 24"><path d="M7 9h10v10H7z" fill="rgba(60,127,177,0.2)" /><path d="M7 9l3-4h4l3 4" /><line x1="12" y1="2" x2="12" y2="6" /><path d="M12 2l-2 2M12 2l2 2" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-action="import-dxf" title="Importar Desenho CAD DXF (Frente 20)" aria-label="Importar DXF">
+        <svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /><line x1="4" y1="10" x2="20" y2="10" /><line x1="10" y1="4" x2="10" y2="20" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-action="tool-follow-me" title="Siga-me / Extrusão por Caminho 3D (Frente 31)" aria-label="Siga-me">
+        <svg viewBox="0 0 24 24"><path d="M4 16c2-8 14-8 16 0" /><path d="M17 13l3 3-3 3" /></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="translate" data-action="tool-translate" title="Mover (W)" aria-label="Mover">
+        <svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M5 9l-3 3 3 3M19 9l3 3-3 3M9 5l3-3 3 3M9 19l3 3 3-3" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="rotate" data-action="tool-rotate" title="Rotar (Q)" aria-label="Rotar">
+        <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 1 2.5 5.8" /><path d="M4 12l0-5M4 12l5 1" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="scale" data-action="tool-scale" title="Escala (S)" aria-label="Escala">
+        <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" /><path d="M5 9V5h4M19 15v4h-4" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-action="tool-mirror" title="Espelhar / Simetria 3D (Frente 44)" aria-label="Espelhar">
+        <svg viewBox="0 0 24 24"><path d="M12 2v20M5 18l5-6-5-6M19 18l-5-6 5-6" /></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn disabled" title="Equidistância (fora de escopo)" aria-label="Equidistância" disabled>
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="10" height="10" /><rect x="10" y="10" width="10" height="10" /></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="measure" data-action="tool-measure" title="Fita métrica (T)" aria-label="Fita métrica">
+        <svg viewBox="0 0 24 24"><path d="M3 15l6-6 12 12-6 6z" /><line x1="7" y1="13" x2="9" y2="15" /><line x1="10" y1="10" x2="12" y2="12" /><line x1="13" y1="7" x2="15" y2="9" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="protractor" data-action="tool-protractor" title="Transferidor" aria-label="Transferidor">
+        <svg viewBox="0 0 24 24"><path d="M4 16a8 8 0 0 1 16 0z" /><line x1="12" y1="16" x2="12" y2="9" /><line x1="12" y1="16" x2="17" y2="11" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="axes" data-action="tool-axes" title="Eixos" aria-label="Eixos">
+        <svg viewBox="0 0 24 24"><line x1="12" y1="20" x2="12" y2="4" /><line x1="4" y1="18" x2="20" y2="18" /><line x1="12" y1="18" x2="18" y2="12" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="dimension" data-action="tool-dimension" title="Dimensões" aria-label="Dimensões">
+        <svg viewBox="0 0 24 24"><line x1="4" y1="12" x2="20" y2="12" /><line x1="4" y1="8" x2="4" y2="16" /><line x1="20" y1="8" x2="20" y2="16" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="text" data-action="tool-text" title="Texto" aria-label="Texto">
+        <svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="6" /><line x1="12" y1="6" x2="12" y2="18" /></svg>
+      </button>
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="text3d" data-action="tool-text3d" title="Texto 3D" aria-label="Texto 3D">
+        <svg viewBox="0 0 24 24"><line x1="6" y1="5" x2="15" y2="5" /><line x1="10.5" y1="5" x2="10.5" y2="15" /><line x1="9" y1="19" x2="18" y2="19" /><line x1="13.5" y1="19" x2="13.5" y2="9" /></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn disabled" title="Orbitar -- já disponível via mouse (arrastar com botão esquerdo)" aria-label="Orbitar" disabled>
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" /><path d="M5 9c5-3 9-3 14 0" /></svg>
+      </button>
+      <button class="toolbar-btn disabled" title="Panorâmica -- já disponível via mouse (arrastar com botão direito)" aria-label="Panorâmica" disabled>
+        <svg viewBox="0 0 24 24"><path d="M9 11V5a1.5 1.5 0 0 1 3 0v6" /><path d="M12 11V4a1.5 1.5 0 0 1 3 0v7" /><path d="M9 11l-2 1v4a4 4 0 0 0 4 4h3a4 4 0 0 0 4-4v-3" /></svg>
+      </button>
+      <button class="toolbar-btn disabled" title="Zoom -- já disponível via mouse (roda do mouse)" aria-label="Zoom" disabled>
+        <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6" /><line x1="15" y1="15" x2="20" y2="20" /></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn tool-icon-btn" data-tool-mode="section" data-action="tool-section" title="Plano de seção" aria-label="Plano de seção">
+        <svg viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="3" transform="rotate(-10 12 10.5)" /><line x1="12" y1="12" x2="12" y2="20" stroke-dasharray="2 2" /></svg>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="toolbar-btn tool-icon-btn" id="toolbar-walk-btn" data-action="camera-walk" title="Percorrer em Primeira Pessoa (Pointer Lock / W-A-S-D)" aria-label="Percorrer">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2" /><path d="M12 8v6M12 14l-4 6M12 14l4 6M8 10l-3 3M16 10l3 3" /></svg>
+      </button>
+    </div>
+  </div>
+
+  <div id="vcb">
+    <div class="vcb-field" id="vcb-rect">
+      <input id="rect-width-input" class="dim-input" type="number" step="0.1" min="0.01" value="1" style="width: 60px;" title="Largura (m)" />
+      <span style="color: var(--muted);">&times;</span>
+      <input id="rect-height-input" class="dim-input" type="number" step="0.1" min="0.01" value="1" style="width: 60px;" title="Profundidade (m)" />
+      <button id="rect-create-btn" class="panel-btn" title="Desenho &gt; Formas &gt; Retângulo">Criar (m)</button>
+      <label style="display: flex; align-items: center; gap: 4px; color: var(--muted); white-space: nowrap;">
+        <input id="rect-as-group-checkbox" type="checkbox" title="Editar &gt; Criar grupo" />
+        Como grupo
+      </label>
+    </div>
+    <div class="vcb-field" id="vcb-tag">
+      <span style="color: var(--muted);">Etiqueta:</span>
+      <input id="tag-name-input" type="text" placeholder="Nome da etiqueta" style="width: 140px;" />
+    </div>
+    <div class="vcb-field" id="vcb-paint">
+      <span style="color: var(--muted);">Cor:</span>
+      <input id="paint-color-input" type="color" value="#3c7fb1" title="Cor da pintura" style="width: 36px; height: 24px; padding: 0; border: none; cursor: pointer;" />
+    </div>
+    <div class="vcb-field" id="vcb-text">
+      <span style="color: var(--muted);">Texto:</span>
+      <input id="text-content-input" type="text" placeholder="Conteúdo do rótulo" style="width: 160px;" />
+    </div>
+    <!-- Frente 13: VCB Sólido 3D / Box -->
+    <div class="vcb-field" id="vcb-box">
+      <span style="color: var(--muted);">Bloco:</span>
+      <input id="box-w-input" class="dim-input" type="number" step="0.1" min="0.05" value="1.0" style="width: 50px;" title="Largura X (m)" />
+      <span style="color: var(--muted);">&times;</span>
+      <input id="box-l-input" class="dim-input" type="number" step="0.1" min="0.05" value="1.0" style="width: 50px;" title="Comprimento Y (m)" />
+      <span style="color: var(--muted);">&times;</span>
+      <input id="box-h-input" class="dim-input" type="number" step="0.1" min="0.05" value="1.0" style="width: 50px;" title="Altura Z (m)" />
+      <button id="box-create-btn" class="panel-btn" title="Cria Bloco 3D Manifold">Criar Bloco</button>
+    </div>
+    <!-- Frente 24: VCB Push/Pull -->
+    <div class="vcb-field" id="vcb-pushpull">
+      <span style="color: var(--muted);">Push/Pull:</span>
+      <input id="pushpull-dist-input" class="dim-input" type="number" step="0.05" value="1.0" style="width: 60px;" title="Distância (m)" />
+      <button id="pushpull-apply-btn" class="panel-btn" title="Aplica extrusão">Extrudar</button>
+    </div>
+    <!-- Frente 14: VCB Círculo / Cilindro -->
+    <div class="vcb-field" id="vcb-circle">
+      <span style="color: var(--muted);">Raio:</span>
+      <input id="circle-radius-input" class="dim-input" type="number" step="0.05" min="0.05" value="0.5" style="width: 50px;" title="Raio (m)" />
+      <span style="color: var(--muted);">Altura:</span>
+      <input id="circle-height-input" class="dim-input" type="number" step="0.1" min="0.0" value="0.0" style="width: 50px;" title="0 = plano, >0 = cilindro 3D" />
+      <button id="circle-create-btn" class="panel-btn">Criar</button>
+    </div>
+    <!-- Frente 22: VCB Ferramenta Linha (Lápis com Inferência) -->
+    <div class="vcb-field" id="vcb-line">
+      <span style="color: var(--muted);">Comprimento:</span>
+      <input id="line-length-input" class="dim-input" type="text" placeholder="0.00 m" style="width: 80px;" title="Digite a medida em metros e pressione Enter (ex: 2.5)" />
+      <span id="line-snap-info" style="color: var(--accent); font-size: 10px; font-weight: 500;"></span>
+    </div>
+    <!-- Frente 20: VCB Importar DXF -->
+    <div class="vcb-field" id="vcb-dxf">
+      <span style="color: var(--muted);">DXF:</span>
+      <input id="dxf-path-input" type="text" placeholder="C:\desenho.dxf" style="width: 150px;" />
+      <button id="dxf-convert-btn" class="panel-btn" title="Converte DXF para SKP">Converter DXF</button>
+      <input type="file" id="dxf-picker-input" accept=".dxf" hidden />
+      <button id="dxf-browse-btn" class="panel-btn" style="padding: 2px 6px;">...</button>
+    </div>
+  </div>
+
+  <div id="default-tray">
+    <div class="tray-section" id="tray-file" style="display: none;">
+      <div class="tray-header" data-section="tray-file">
+        <span class="tray-arrow"></span>
+        <span>Arquivo</span>
+      </div>
+      <div class="tray-body">
+        <div class="row">
+          <button id="choose-file-btn" title="Abre o seletor nativo de arquivos do Windows. O navegador nao informa o caminho original por seguranca, entao 'Salvar' vai pedir um caminho (Salvar Como) na primeira vez.">Escolher arquivo... (seletor do Windows)</button>
+        </div>
+        <div class="row">
+          <input id="path-input" type="text" placeholder="ou cole o caminho completo: C:\caminho\para\arquivo.skp" />
+          <button id="open-btn" title="Abre via SketchUpAPI.dll (Ctypes)">Abrir</button>
+          <button id="open-binary-btn" style="background: #2e7d32; border-color: #1b5e20; color: white;" title="Abre via Leitor Nativo Binário (Pure Python / Zero DLL) com UVs e Materiais PBR">⚡ Zero DLL</button>
+        </div>
+        <input type="file" id="file-picker-input" accept=".skp" hidden />
+
+        <div id="edit-panel" class="hidden">
+          <hr />
+          <div id="selected-label">Nenhuma instancia selecionada.</div>
+          <hr />
+          <div class="row">
+            <input id="save-path-input" type="text" placeholder="(vazio = sobrescreve o arquivo aberto)" />
+            <button id="save-btn">Salvar</button>
+          </div>
+          <div class="row" style="margin-top: 6px;">
+            <input id="export-obj-path-input" type="text" placeholder="C:\caminho\para\modelo.obj" />
+            <button id="export-obj-btn" class="panel-btn" title="Arquivo &gt; Exportar &gt; Modelo 3D (.obj)">Exportar .obj</button>
+          </div>
+          <div class="row" style="margin-top: 6px;">
+            <input id="export-ifc-path-input" type="text" placeholder="C:\caminho\para\modelo.ifc" />
+            <button id="export-ifc4-btn" class="panel-btn" style="background: #2b6cb0; color: white;" title="Arquivo &gt; Exportar &gt; Modelo BIM IFC4 STEP ISO 10303-21 (Frente 105)">Exportar IFC4 BIM</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tray-section" id="tray-entity-info">
+      <div class="tray-header" data-section="tray-entity-info">
+        <span class="tray-arrow"></span>
+        <span>Informações da entidade</span>
+      </div>
+      <div class="tray-body">
+        <div id="entity-info-empty">Nenhuma instancia selecionada.</div>
+        <div id="entity-info" class="hidden">
+          <div class="entity-info-row">
+            <label>Posicao (m) -- X, Y, Z</label>
+            <div class="entity-info-inputs">
+              <input id="pos-x" type="number" step="0.01" />
+              <input id="pos-y" type="number" step="0.01" />
+              <input id="pos-z" type="number" step="0.01" />
+            </div>
+          </div>
+          <div class="entity-info-row">
+            <label>Rotacao (graus) -- X, Y, Z</label>
+            <div class="entity-info-inputs">
+              <input id="rot-x" type="number" step="1" />
+              <input id="rot-y" type="number" step="1" />
+              <input id="rot-z" type="number" step="1" />
+            </div>
+          </div>
+          <div class="entity-info-row" id="entity-dynamic-attrs-section" style="margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px;">
+            <label style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 6px;">
+              <span style="font-weight:600; color:var(--text);">Atributos Dinâmicos</span>
+              <span id="entity-attrs-badge" style="font-size:9px; background:var(--accent); color:#fff; border-radius:3px; padding:1px 5px; font-weight:normal; display:none;">0</span>
+            </label>
+            <div id="entity-attrs-container" style="max-height: 180px; overflow-y: auto; font-size: 11px; background: #FFFFFF; border: 1px solid var(--border); border-radius: 2px; padding: 6px; box-shadow: inset 0 1px 2px rgba(0,0,0,.04);">
+              <span style="color:var(--muted); font-style:italic;">Nenhum atributo dinâmico.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tray-section" id="tray-tags">
+      <div class="tray-header" data-section="tray-tags">
+        <span class="tray-arrow"></span>
+        <span>Etiquetas</span>
+      </div>
+      <div class="tray-body">
+        <div style="display: flex; gap: 4px; margin-bottom: 6px;">
+          <button id="tag-folder-create-btn" class="panel-btn" style="flex: 1; font-size: 11px;" title="Criar nova pasta de etiquetas (TagFolder / LayerFolder)">+ Criar Pasta</button>
+        </div>
+        <div id="tags-empty">Nenhum modelo aberto.</div>
+        <div id="tags-list"></div>
+      </div>
+    </div>
+    <div class="tray-section" id="tray-outliner">
+      <div class="tray-header" data-section="tray-outliner">
+        <span class="tray-arrow"></span>
+        <span>Estrutura</span>
+      </div>
+      <div class="tray-body">
+        <div id="outliner-empty">Nenhum modelo aberto.</div>
+        <div id="outliner-tree"></div>
+      </div>
+    </div>
+    <div class="tray-section" id="tray-scenes">
+      <div class="tray-header" data-section="tray-scenes">
+        <span class="tray-arrow"></span>
+        <span>Cenas</span>
+      </div>
+      <div class="tray-body">
+        <div class="row" style="margin-bottom: 6px;">
+          <input id="scene-name-input" type="text" placeholder="Nome da cena" style="flex: 1;" disabled />
+          <button id="scene-create-btn" class="panel-btn" disabled title="Janela &gt; Bandeja padrao &gt; Cenas &gt; + -- SUSceneCreate/SUModelAddScenes real, captura so o nome (sem camera)">+ Criar cena</button>
+        </div>
+        <div id="scene-pages-list"><div style="font-size: 11px; color: var(--muted); font-style: italic;">Nenhum modelo aberto.</div></div>
+        <div style="display: flex; gap: 4px; margin-top: 6px;">
+          <button id="btn-add-scene-cam" class="panel-btn" style="flex: 1; font-size: 10px;">+ Cena c/ Câmera</button>
+          <button id="btn-play-scenes-anim" class="panel-btn" style="flex: 1; font-size: 10px; background: #3C7FB1; color: white;">▶ Animar Cenas</button>
+        </div>
+      </div>
+    </div>
+    
+    <!-- Frente 19: Estilos de Exibição / Renderização -->
+    <div class="tray-section" id="tray-styles">
+      <div class="tray-header" data-section="tray-styles">
+        <span class="tray-arrow"></span>
+        <span>Estilos de Renderização</span>
+      </div>
+      <div class="tray-body">
+        <div style="display: flex; flex-direction: column; gap: 8px;">
+          <label style="font-size: 11px; font-weight: 600;">Modo de Face:</label>
+          <select id="style-mode-select" style="padding: 4px 6px; font-size: 11px; border: 1px solid var(--border); border-radius: 2px;">
+            <option value="textured" selected>Texturizado com Sombreado</option>
+            <option value="shaded">Sombreado sem Textura</option>
+            <option value="hidden_line">Linhas Ocultas (Técnico)</option>
+            <option value="monochrome">Monocromático</option>
+            <option value="wireframe">Aramado (Wireframe)</option>
+          </select>
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 4px;">
+            <label style="font-size: 11px; cursor: pointer; display: flex; align-items: center; gap: 6px;">
+              <input type="checkbox" id="style-xray-checkbox" />
+              <span>Modo Raio-X (X-Ray)</span>
+            </label>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 4px; margin-top: 4px;">
+            <div style="display: flex; justify-content: space-between; font-size: 11px;">
+              <span>Espessura Perfis:</span>
+              <span id="style-profiles-val">2px</span>
+            </div>
+            <input type="range" id="style-profiles-slider" min="1" max="6" value="2" style="width: 100%; cursor: pointer;" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Frente 28: Sombras / Estudo Solar -->
+    <div class="tray-section collapsed" id="tray-solar">
+      <div class="tray-header" onclick="this.parentElement.classList.toggle('collapsed')">
+        <span class="tray-title">Sombras</span>
+        <span class="tray-arrow">&#9662;</span>
+      </div>
+      <div class="tray-body">
+        <div class="row" style="margin-bottom: 6px;">
+          <label style="font-size: 10px; color: var(--muted); display: block; margin-bottom: 2px;">Hora Solar: <span id="solar-hour-val" style="font-weight: bold; color: var(--text);">14:00</span></label>
+          <input id="solar-hour-slider" type="range" min="6" max="18" step="0.25" value="14" style="width: 100%;" />
+        </div>
+        <div class="row" style="margin-bottom: 8px;">
+          <label style="font-size: 10px; color: var(--muted); display: block; margin-bottom: 2px;">Data / Estação:</label>
+          <select id="solar-season-select" style="width: 100%; padding: 4px; font-size: 11px; border: 1px solid var(--border); border-radius: 2px;">
+            <option value="80">21 de Março (Equinócio de Outono)</option>
+            <option value="172">21 de Junho (Solstício de Inverno)</option>
+            <option value="266">23 de Setembro (Equinócio de Primavera)</option>
+            <option value="355">21 de Dezembro (Solstício de Verão)</option>
+          </select>
+        </div>
+        <div style="margin-bottom: 6px; display: flex; flex-direction: column; gap: 4px;">
+          <div style="display: flex; justify-content: space-between; font-size: 11px;">
+            <span>Intensidade Luz (Sol):</span>
+            <span id="shadow-light-val">80%</span>
+          </div>
+          <input id="shadow-light-slider" type="range" min="0" max="100" value="80" style="width: 100%;" />
+          <div style="display: flex; justify-content: space-between; font-size: 11px; margin-top: 2px;">
+            <span>Sombra Ambiente (Dark):</span>
+            <span id="shadow-dark-val">45%</span>
+          </div>
+          <input id="shadow-dark-slider" type="range" min="0" max="100" value="45" style="width: 100%;" />
+        </div>
+        <div id="solar-info-panel" style="background: #F8F9FA; border: 1px solid var(--border); border-radius: 3px; padding: 6px; font-size: 11px; margin-bottom: 8px;">
+          <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
+            <span style="color: var(--muted);">Altitude Solar:</span>
+            <strong id="solar-alt-val">55.5°</strong>
+          </div>
+          <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
+            <span style="color: var(--muted);">Azimute Solar:</span>
+            <strong id="solar-az-val">308.3°</strong>
+          </div>
+          <div style="display: flex; justify-content: space-between;">
+            <span style="color: var(--muted);">Conforto Infantil:</span>
+            <strong id="solar-confort-val" style="color: #C53030;">NBR 15575</strong>
+          </div>
+        </div>
+        <button id="btn-animate-solar" class="panel-btn" style="width: 100%;">Animar Dia Solar (06h - 18h)</button>
+      </div>
+    </div>
+
+    <!-- Frentes 77, 83 e 104: Névoa e Ambiente -->
+    <div class="tray-section collapsed" id="tray-environment">
+      <div class="tray-header" onclick="this.parentElement.classList.toggle('collapsed')">
+        <span class="tray-title">Névoa</span>
+        <span class="tray-arrow">&#9662;</span>
+      </div>
+      <div class="tray-body">
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; cursor: pointer;">
+            <input type="checkbox" id="env-sky-checkbox" checked />
+            <span>Exibir Céu e Solo (Frente 83)</span>
+          </label>
+          <div style="display: flex; align-items: center; justify-content: space-between; font-size: 11px;">
+            <span>Cor do Céu:</span>
+            <input type="color" id="env-sky-color" value="#b4d5fe" style="width: 40px; height: 22px; padding: 0; border: none; cursor: pointer;" />
+          </div>
+          <div style="display: flex; align-items: center; justify-content: space-between; font-size: 11px;">
+            <span>Cor do Solo:</span>
+            <input type="color" id="env-ground-color" value="#c2b8a3" style="width: 40px; height: 22px; padding: 0; border: none; cursor: pointer;" />
+          </div>
+          <div style="border-top: 1px solid var(--border); padding-top: 6px; margin-top: 4px;">
+            <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; cursor: pointer; margin-bottom: 6px;">
+              <input type="checkbox" id="env-fog-checkbox" />
+              <span>Névoa Atmosférica (Fog / Frente 77)</span>
+            </label>
+            <div style="display: flex; align-items: center; justify-content: space-between; font-size: 11px;">
+              <span>Cor da Névoa:</span>
+              <input type="color" id="env-fog-color" value="#dcdde1" style="width: 40px; height: 22px; padding: 0; border: none; cursor: pointer;" />
+            </div>
+          </div>
+          <div style="border-top: 1px solid var(--border); padding-top: 6px; margin-top: 4px;">
+            <div style="font-size: 11px; font-weight: 600; margin-bottom: 4px;">Céu Físico Rayleigh &amp; Mie (Frente 104)</div>
+            <div class="row" style="margin-bottom: 4px;">
+              <label style="font-size: 10px; color: var(--muted); display: block;">Elevação Solar: <span id="sky-elevation-val">35°</span></label>
+              <input id="sky-elevation-slider" type="range" min="0" max="90" step="1" value="35" style="width: 100%;" />
+            </div>
+            <div class="row" style="margin-bottom: 6px;">
+              <label style="font-size: 10px; color: var(--muted); display: block;">Turbidez Atmosférica: <span id="sky-turbidity-val">3.0</span></label>
+              <input id="sky-turbidity-slider" type="range" min="1" max="15" step="0.5" value="3" style="width: 100%;" />
+            </div>
+            <button id="btn-apply-phys-sky" class="panel-btn" style="width: 100%; background: #2C5282; color: white;">Aplicar Céu Físico Rayleigh</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div><!-- /default-tray -->
+
+  <!-- DIÁLOGOS FLUTUANTES (ESTILO SKETCHUP HTMLDIALOG) -->
+  <div id="su-dialogs-container">
+
+    <!-- Diálogo: Desmontador -->
+    <div class="su-dialog hidden" id="dialog-exploded">
+      <div class="su-dialog-header">
+        <span>Desmontador (Vista Explodida)</span>
+        <button class="su-dialog-close-btn" onclick="closeSuDialog('dialog-exploded')">&times;</button>
+      </div>
+      <div class="su-dialog-body">
+        <div style="display: flex; flex-direction: column; gap: 8px;">
+          <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 600;">
+            <span>Fator de Explosão:</span>
+            <span id="exploded-factor-val">0% (Montado)</span>
+          </div>
+          <input type="range" id="exploded-slider" min="0" max="200" value="0" style="width: 100%; cursor: pointer;" />
+          <div style="display: flex; gap: 4px; margin-top: 4px;">
+            <button id="btn-explode-0" class="panel-btn" style="flex: 1; font-size: 10px;">Montado</button>
+            <button id="btn-explode-50" class="panel-btn" style="flex: 1; font-size: 10px;">50%</button>
+            <button id="btn-explode-100" class="panel-btn" style="flex: 1; font-size: 10px;">100%</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Opção 2: Orçamento BIM & BOM -->
+    <!-- Diálogo: Orçamento BIM & BOM -->
+    <div class="su-dialog hidden" id="dialog-bim">
+      <div class="su-dialog-header">
+        <span>Orçamento BIM &amp; Quantitativos (BOM)</span>
+        <button class="su-dialog-close-btn" onclick="closeSuDialog('dialog-bim')">&times;</button>
+      </div>
+      <div class="su-dialog-body">
+        <button id="btn-calc-bim" class="panel-btn" style="width: 100%; margin-bottom: 8px;">Atualizar Orçamento BIM</button>
+        <button id="btn-export-cutlist" class="panel-btn" style="width: 100%; margin-bottom: 8px; background: #217346; color: white; border-color: #1e6b40;">Exportar Lista de Corte e Orçamento (.xlsx)</button>
+        <div id="bim-summary-panel" style="background: #F8F9FA; border: 1px solid var(--border); border-radius: 3px; padding: 6px; font-size: 11px; margin-bottom: 8px; display: none;">
+          <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
+            <span>Total Peças:</span>
+            <strong id="bim-total-items">0</strong>
+          </div>
+          <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
+            <span>Volume Total:</span>
+            <strong id="bim-total-vol">0.0 m³</strong>
+          </div>
+          <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
+            <span>Área Total:</span>
+            <strong id="bim-total-area">0.0 m²</strong>
+          </div>
+          <div style="display: flex; justify-content: space-between; margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); color: #2B6CB0;">
+            <span>Estimativa Custo:</span>
+            <strong id="bim-total-cost">R$ 0,00</strong>
+          </div>
+        </div>
+        <div id="bim-items-list" style="font-size: 11px; max-height: 220px; overflow-y: auto;">
+          <div style="font-style: italic; color: var(--muted);">Clique em Atualizar Orçamento para calcular.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Diálogo: Manual de Montagem Passo a Passo -->
+    <div class="su-dialog hidden" id="dialog-assembly">
+      <div class="su-dialog-header">
+        <span>Etapas de Montagem (Manual 3D)</span>
+        <button class="su-dialog-close-btn" onclick="closeSuDialog('dialog-assembly')">&times;</button>
+      </div>
+      <div class="su-dialog-body">
+        <button id="btn-load-assembly" class="panel-btn" style="width: 100%; margin-bottom: 8px;">Carregar Sequência de Montagem</button>
+        <div id="assembly-controls-panel" style="display: none;">
+          <div style="display: flex; gap: 6px; align-items: center; margin-bottom: 8px;">
+            <button id="btn-step-prev" class="panel-btn" style="flex: 1;">&laquo; Anterior</button>
+            <span id="assembly-step-indicator" style="font-size: 11px; font-weight: bold; color: var(--accent); white-space: nowrap;">Etapa 1 de 1</span>
+            <button id="btn-step-next" class="panel-btn" style="flex: 1;">Próximo &raquo;</button>
+          </div>
+          <div style="background: #F8F9FA; border: 1px solid var(--border); border-radius: 3px; padding: 6px; font-size: 11px; margin-bottom: 8px;">
+            <div id="assembly-step-title" style="font-weight: bold; color: #1B365D; margin-bottom: 4px;">Etapa 1</div>
+            <div id="assembly-step-desc" style="color: var(--muted); margin-bottom: 6px; font-size: 10px;">Instrução de montagem.</div>
+            <div id="assembly-hardware-info" style="color: #744210; background: #FEFCBF; padding: 4px; border-radius: 2px; font-size: 10px;">Fixadores necessários</div>
+          </div>
+          <button id="btn-export-manual-html" class="panel-btn" style="width: 100%; background: #1B365D; color: white;">Gerar Manual HTML Imprimível</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Diálogo: Planos e Cortes de Seção -->
+    <div class="su-dialog hidden" id="dialog-sections">
+      <div class="su-dialog-header">
+        <span>Planos de Seção &amp; Cortes 3D</span>
+        <button class="su-dialog-close-btn" onclick="closeSuDialog('dialog-sections')">&times;</button>
+      </div>
+      <div class="su-dialog-body">
+        <div class="row" style="margin-bottom: 6px;">
+          <label style="font-size: 10px; color: var(--muted); display: block; margin-bottom: 2px;">Altura do Corte (Z): <span id="section-height-val" style="font-weight: bold; color: var(--text);">1.20 m</span></label>
+          <input id="section-height-slider" type="range" min="-1" max="4" step="0.05" value="1.20" style="width: 100%;" />
+        </div>
+        <div class="row" style="display: flex; gap: 6px; margin-bottom: 6px;">
+          <button id="btn-toggle-section" class="panel-btn" style="flex: 1;">Ativar Corte</button>
+          <button id="btn-flip-section" class="panel-btn" style="flex: 1;">Inverter</button>
+        </div>
+        <button id="btn-save-section-skp" class="panel-btn" style="width: 100%;">Gravar Corte no .SKP</button>
+      </div>
+    </div>
+
+
+
+    <!-- Diálogo: Engenharia Estrutural NBR 7190 & Nesting -->
+    <div class="su-dialog hidden" id="dialog-engineering">
+      <div class="su-dialog-header">
+        <span>Engenharia Estrutural &amp; Nesting</span>
+        <button class="su-dialog-close-btn" onclick="closeSuDialog('dialog-engineering')">&times;</button>
+      </div>
+      <div class="su-dialog-body">
+        <button id="btn-calc-structural" class="panel-btn" style="width: 100%; margin-bottom: 6px;">Cálculo Estrutural NBR 7190</button>
+        <div id="structural-result" style="display: none; padding: 6px; background: #EEF4F9; border: 1px solid #B8D5E5; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="structural-status-badge" style="font-weight: bold; color: var(--accent);"></div>
+          <div id="structural-details" style="color: var(--text);"></div>
+        </div>
+        <button id="btn-calc-wind-pressure" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #319795; color: white;">Pressão Dinâmica e Cargas de Vento NBR 6123</button>
+        <div id="wind-pressure-result" style="display: none; padding: 6px; background: #E6FFFA; border: 1px solid #81E6D9; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="wind-pressure-status-badge" style="font-weight: bold; color: #234E52;"></div>
+          <div id="wind-pressure-details" style="color: var(--text);"></div>
+        </div>
+        <button id="btn-calc-clash" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #DD6B20; color: white;">Auditoria de Colisões Físicas (Clash Detection)</button>
+        <div id="clash-result" style="display: none; padding: 6px; background: #FFFAF0; border: 1px solid #FBD38D; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="clash-status-badge" style="font-weight: bold; color: #7B341E;"></div>
+          <div id="clash-details" style="color: var(--text);"></div>
+        </div>
+        <button id="btn-calc-mass-props" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #4A5568; color: white;">Propriedades Físicas, Massa e Centro de Gravidade</button>
+        <div id="mass-props-result" style="display: none; padding: 6px; background: #EDF2F7; border: 1px solid #CBD5E0; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="mass-props-status-badge" style="font-weight: bold; color: #2D3748;"></div>
+          <div id="mass-props-details" style="color: var(--text);"></div>
+        </div>
+        <button id="btn-calc-overturn" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2B6CB0; color: white;">Estabilidade ao Tombamento / Vento NBR 6123</button>
+        <div id="overturn-result" style="display: none; padding: 6px; background: #EBF8FF; border: 1px solid #BEE3F8; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="overturn-status-badge" style="font-weight: bold; color: #2B6CB0;"></div>
+          <div id="overturn-details" style="color: var(--text);"></div>
+        </div>
+        <button id="btn-calc-fasteners" class="panel-btn" style="width: 100%; margin-bottom: 6px;">Dimensionar Parafusos &amp; Torque NBR 7190</button>
+        <div id="fasteners-result" style="display: none; padding: 6px; background: #FEFCBF; border: 1px solid #FAF089; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="fasteners-status-badge" style="font-weight: bold; color: #B7791F;"></div>
+          <div id="fasteners-details" style="color: var(--text);"></div>
+        </div>
+        <button id="btn-calc-nesting" class="panel-btn" style="width: 100%; margin-bottom: 6px;">Otimizar Plano de Corte (Nesting)</button>
+        <button id="btn-calc-cargo" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #6B46C1; color: white;">Cubagem &amp; Carregamento 3D (Caminhão)</button>
+        <div id="cargo-result" style="display: none; padding: 6px; background: #F3E8FF; border: 1px solid #D8B4FE; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="cargo-status-badge" style="font-weight: bold; color: #6B46C1;"></div>
+          <div id="cargo-details" style="color: var(--text);"></div>
+        </div>
+        <button id="btn-inspect-thickness" class="panel-btn" style="width: 100%; margin-bottom: 6px;">Inspecionar Espessura de Parede (PEAD)</button>
+        <div id="thickness-result" style="display: none; padding: 6px; background: #ECFDF5; border: 1px solid #A7F3D0; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="thickness-status-badge" style="font-weight: bold; color: #047857;"></div>
+          <div id="thickness-details" style="color: var(--text);"></div>
+        </div>
+        <div id="nesting-result" style="display: none; padding: 6px; background: #FFF9E6; border: 1px solid #FFE082; border-radius: 3px; font-size: 10.5px;">
+          <div id="nesting-status-badge" style="font-weight: bold; color: #B78103;"></div>
+          <div id="nesting-details" style="color: var(--text);"></div>
+        </div>
+      </div>
+    </div><!-- /dialog-engineering -->
+
+    <!-- Diálogo: Auditoria de Segurança Estrutural ABNT NBR 15575 -->
+    <div class="su-dialog hidden" id="dialog-safety">
+      <div class="su-dialog-header">
+        <span>Auditoria de Segurança (NBR 15575)</span>
+        <button class="su-dialog-close-btn" onclick="closeSuDialog('dialog-safety')">&times;</button>
+      </div>
+      <div class="su-dialog-body">
+        <div style="font-size: 11px; color: var(--muted); margin-bottom: 8px;">
+          Inspeção normativa automática contra aprisionamento de cabeça/pescoço e altura máxima de queda.
+        </div>
+        <button id="btn-calc-maintenance" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #007791; color: white;">Plano de Manutenção Preventiva NBR 15575-7</button>
+        <button id="btn-calc-swing" class="panel-btn" style="width: 100%; margin-bottom: 8px; background: #D97706; color: white;">Simular Cinemática de Balanço NBR 15575</button>
+        <div id="swing-result" style="display: none; padding: 6px; background: #FEF3C7; border: 1px solid #FCD34D; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="swing-status-badge" style="font-weight: bold; color: #B45309;"></div>
+          <div id="swing-details" style="color: var(--text);"></div>
+        </div>
+        <button id="btn-calc-hic" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #DC2626; color: white;">Simular Impacto HIC &amp; Piso (NBR 15575-3)</button>
+        <div id="hic-result" style="display: none; padding: 6px; background: #FEF2F2; border: 1px solid #FCA5A5; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="hic-status-badge" style="font-weight: bold; color: #DC2626;"></div>
+          <div id="hic-details" style="color: var(--text);"></div>
+        </div>
+        <button id="btn-calc-carbon" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #059669; color: white;">Balanço de Carbono &amp; Selo Verde</button>
+        <div id="carbon-result" style="display: none; padding: 6px; background: #ECFDF5; border: 1px solid #6EE7B7; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="carbon-status-badge" style="font-weight: bold; color: #059669;"></div>
+          <div id="carbon-details" style="color: var(--text);"></div>
+        </div>
+        <div id="maintenance-result" style="display: none; padding: 6px; background: #E6F4F8; border: 1px solid #99D5E8; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="maintenance-status-badge" style="font-weight: bold; color: #007791;"></div>
+          <div id="maintenance-details" style="color: var(--text);"></div>
+        </div>
+        <button id="btn-run-safety-audit" class="panel-btn" style="width: 100%; margin-bottom: 6px;">Executar Auditoria Normativa</button>
+        <div id="safety-audit-result" style="display: none; padding: 6px; background: #F0F7F2; border: 1px solid #A3D9B1; border-radius: 3px; font-size: 10.5px;">
+          <div id="safety-seal-badge" style="font-weight: bold; color: #1E7E34; margin-bottom: 4px;"></div>
+          <div id="safety-checks-detail" style="color: var(--text);"></div>
+        </div>
+      </div>
+    </div><!-- /dialog-safety -->
+
+    <!-- Diálogo: Arquitetura Paramétrica (NBR 9050 & Voronoi) -->
+    <div class="su-dialog hidden" id="dialog-architecture">
+      <div class="su-dialog-header">
+        <span>Arquitetura Paramétrica (NBR 9050 &amp; Voronoi)</span>
+        <button class="su-dialog-close-btn" onclick="closeSuDialog('dialog-architecture')">&times;</button>
+      </div>
+      <div class="su-dialog-body">
+        <div style="font-size: 11px; font-weight: 600; color: #1B365D; margin-bottom: 4px;">Escada Paramétrica Blondel (NBR 9050)</div>
+        <div class="row" style="display: flex; gap: 4px; margin-bottom: 6px;">
+          <input id="stair-height-input" class="dim-input" type="number" step="0.1" min="0.5" value="2.80" style="flex: 1;" title="Desnível Total (m)" placeholder="Altura (m)" />
+          <input id="stair-width-input" class="dim-input" type="number" step="0.1" min="0.8" value="1.00" style="flex: 1;" title="Largura da Escada (m)" placeholder="Largura (m)" />
+          <button id="btn-create-stair" class="panel-btn" style="background: #2B6CB0; color: white;">Gerar Escada</button>
+        </div>
+        <div id="stair-info-panel" style="display: none; background: #EBF8FF; border: 1px solid #BEE3F8; border-radius: 3px; padding: 6px; font-size: 10.5px; margin-bottom: 10px;"></div>
+
+        <div style="font-size: 11px; font-weight: 600; color: #1B365D; margin-bottom: 4px; border-top: 1px solid var(--border); padding-top: 6px;">Parede Paramétrica 3D com Vãos</div>
+        <div class="row" style="display: flex; gap: 4px; margin-bottom: 6px;">
+          <input id="wall-len-input" class="dim-input" type="number" step="0.5" min="1.0" value="5.0" style="flex: 1;" placeholder="Comprimento (m)" />
+          <input id="wall-height-input" class="dim-input" type="number" step="0.1" min="1.0" value="2.80" style="flex: 1;" placeholder="Altura (m)" />
+          <button id="btn-create-wall" class="panel-btn" style="background: #319795; color: white;">Gerar Parede</button>
+        </div>
+
+        <div style="font-size: 11px; font-weight: 600; color: #1B365D; margin-bottom: 4px; border-top: 1px solid var(--border); padding-top: 6px;">Painel Vazado Voronoi 3D</div>
+        <div class="row" style="display: flex; gap: 4px; margin-bottom: 6px;">
+          <input id="voronoi-w-input" class="dim-input" type="number" step="0.5" min="1.0" value="2.0" style="flex: 1;" placeholder="Largura (m)" />
+          <input id="voronoi-h-input" class="dim-input" type="number" step="0.5" min="1.0" value="3.0" style="flex: 1;" placeholder="Altura (m)" />
+          <button id="btn-create-voronoi" class="panel-btn" style="background: #805AD5; color: white;">Gerar Voronoi</button>
+        </div>
+      </div>
+    </div><!-- /dialog-architecture -->
+
+    <!-- Diálogo: Engenharia Especializada, MEP, Conforto e BIM 5D -->
+    <div class="su-dialog hidden" id="dialog-advanced-engineering">
+      <div class="su-dialog-header">
+        <span>Engenharia Especializada &amp; MEP</span>
+        <button class="su-dialog-close-btn" onclick="closeSuDialog('dialog-advanced-engineering')">&times;</button>
+      </div>
+      <div class="su-dialog-body">
+        <div style="font-size: 11px; color: var(--muted); margin-bottom: 8px;">
+          Física Newtoniana, Fatiamento 3D FDM, Geotecnia NBR 11682, MEP NBR 5626/5410, Conforto NBR 15220/10152/15215, Aço NBR 8800 e BIM 5D SINAPI.
+        </div>
+
+        <!-- Frente 106: Física Newtoniana -->
+        <button id="btn-simulate-physics" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2B6CB0; color: white;">Simular Física &amp; Queda (Frente 106)</button>
+        <div id="physics-result" style="display: none; padding: 6px; background: #EBF8FF; border: 1px solid #BEE3F8; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="physics-status-badge" style="font-weight: bold; color: #2B6CB0;"></div>
+          <div id="physics-details" style="color: var(--text);"></div>
+        </div>
+
+        <!-- Frente 107: Fatiamento FDM / Impressão 3D -->
+        <button id="btn-slice-fdm" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #4A5568; color: white;">Fatiamento FDM &amp; Impressão 3D (Frente 107)</button>
+        <div id="slicing-result" style="display: none; padding: 6px; background: #EDF2F7; border: 1px solid #CBD5E0; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="slicing-status-badge" style="font-weight: bold; color: #2D3748;"></div>
+          <div id="slicing-details" style="color: var(--text);"></div>
+        </div>
+
+        <!-- Frente 108: Muro de Arrimo NBR 11682 -->
+        <button id="btn-calc-retaining-wall" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #744210; color: white;">Muro de Arrimo NBR 11682 (Frente 108)</button>
+        <div id="retaining-wall-result" style="display: none; padding: 6px; background: #FEFCBF; border: 1px solid #FAF089; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="retaining-wall-status-badge" style="font-weight: bold; color: #744210;"></div>
+          <div id="retaining-wall-details" style="color: var(--text);"></div>
+        </div>
+
+        <!-- Frente 109: Hidráulica Predial NBR 5626 -->
+        <button id="btn-calc-hydraulic-piping" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2B6CB0; color: white;">Rede Hidráulica NBR 5626 (Frente 109)</button>
+        <div id="hydraulic-result" style="display: none; padding: 6px; background: #EBF8FF; border: 1px solid #BEE3F8; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="hydraulic-status-badge" style="font-weight: bold; color: #2B6CB0;"></div>
+          <div id="hydraulic-details" style="color: var(--text);"></div>
+        </div>
+
+        <!-- Frente 110: Eletrodutos NBR 5410 -->
+        <button id="btn-calc-electrical-conduit" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #D69E2E; color: white;">Eletrodutos NBR 5410 (Frente 110)</button>
+        <div id="electrical-result" style="display: none; padding: 6px; background: #FEFCBF; border: 1px solid #FAF089; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="electrical-status-badge" style="font-weight: bold; color: #975A16;"></div>
+          <div id="electrical-details" style="color: var(--text);"></div>
+        </div>
+
+        <!-- Frente 111: Conforto Térmico NBR 15220 -->
+        <button id="btn-calc-thermal-comfort" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #C53030; color: white;">Conforto Térmico NBR 15220 (Frente 111)</button>
+        <div id="thermal-result" style="display: none; padding: 6px; background: #FFF5F5; border: 1px solid #FEB2B2; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="thermal-status-badge" style="font-weight: bold; color: #C53030;"></div>
+          <div id="thermal-details" style="color: var(--text);"></div>
+        </div>
+
+        <!-- Frente 112: Acústica NBR 10152 RT60 -->
+        <button id="btn-calc-room-acoustics" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #6B46C1; color: white;">Acústica de Salas NBR 10152 (Frente 112)</button>
+        <div id="acoustics-result" style="display: none; padding: 6px; background: #FAF5FF; border: 1px solid #E9D8FD; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="acoustics-status-badge" style="font-weight: bold; color: #6B46C1;"></div>
+          <div id="acoustics-details" style="color: var(--text);"></div>
+        </div>
+
+        <!-- Frente 113: Iluminação Natural NBR 15215 -->
+        <button id="btn-calc-daylight-factor" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #DD6B20; color: white;">Fator Luz Diurna FLD NBR 15215 (Frente 113)</button>
+        <div id="daylight-result" style="display: none; padding: 6px; background: #FFFAF0; border: 1px solid #FEEBC8; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="daylight-status-badge" style="font-weight: bold; color: #DD6B20;"></div>
+          <div id="daylight-details" style="color: var(--text);"></div>
+        </div>
+
+        <!-- Frente 114: Perfil de Aço NBR 8800 -->
+        <button id="btn-gen-steel-profile" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2D3748; color: white;">Perfil Metálico NBR 8800 (Frente 114)</button>
+        <div id="steel-result" style="display: none; padding: 6px; background: #EDF2F7; border: 1px solid #CBD5E0; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="steel-status-badge" style="font-weight: bold; color: #2D3748;"></div>
+          <div id="steel-details" style="color: var(--text);"></div>
+        </div>
+
+        <!-- Frente 115: BIM 5D Orçamento SINAPI -->
+        <button id="btn-calc-bim-5d-sinapi" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #22543D; color: white;">Orçamento 5D SINAPI &amp; Curva ABC (Frente 115)</button>
+        <div id="sinapi-result" style="display: none; padding: 6px; background: #F0FFF4; border: 1px solid #9AE6B4; border-radius: 3px; font-size: 10.5px; margin-bottom: 8px;">
+          <div id="sinapi-status-badge" style="font-weight: bold; color: #22543D;"></div>
+          <div id="sinapi-details" style="color: var(--text);"></div>
+        </div>
+      </div>
+    </div><!-- /dialog-advanced-engineering -->
+
+    <!-- Diálogo: Infraestrutura & Estruturas Avançadas -->
+    <div class="su-dialog hidden" id="dialog-infra">
+      <div class="su-dialog-header">
+        <span>Infraestrutura &amp; Estruturas Avançadas</span>
+        <button class="su-dialog-close-btn" onclick="closeSuDialog('dialog-infra')">&times;</button>
+      </div>
+      <div class="su-dialog-body">
+        <div style="font-size: 11px; color: var(--muted); margin-bottom: 8px;">
+          Drenagem NBR 10844, Pavimento NBR 16416, Esgoto NBR 9649, Brückner, Taludes Bishop, Estacas NBR 6122, Sapatas, Gabião, Fôrmas, Concreto ELU NBR 6118, Lajes Nervuradas, Protensão, Glulam e Treliças 3D.
+        </div>
+        <button id="btn-calc-stormwater" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2B6CB0; color: white;">Drenagem Pluvial &amp; Calhas NBR 10844 (F116)</button>
+        <button id="btn-calc-permeable" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2C5282; color: white;">Pavimentação Permeável NBR 16416 (F117)</button>
+        <button id="btn-calc-sewer" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #4A5568; color: white;">Rede de Esgoto por Gravidade NBR 9649 (F118)</button>
+        <button id="btn-calc-detention" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #3182CE; color: white;">Bacia de Detenção de Cheias (F119)</button>
+        <button id="btn-calc-bruckner" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #744210; color: white;">Terraplenagem &amp; Diagrama Brückner (F120)</button>
+        <button id="btn-calc-slope-bishop" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #975A16; color: white;">Estabilidade Taludes Bishop (F121)</button>
+        <button id="btn-calc-deep-piles" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #553C9A; color: white;">Estacas &amp; Fundações NBR 6122 (F122)</button>
+        <button id="btn-calc-shallow-footing" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #6B46C1; color: white;">Sapatas Rígidas NBR 6118 (F123)</button>
+        <button id="btn-calc-gabion" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #B7791F; color: white;">Muro de Gabião NBR 10328 (F124)</button>
+        <button id="btn-calc-formwork" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #C05621; color: white;">Fôrmas e Escoramento NBR 15696 (F125)</button>
+        <button id="btn-calc-rc-beam" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #C53030; color: white;">Viga Concreto Armado ELU NBR 6118 (F126)</button>
+        <button id="btn-calc-waffle-slab" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #9B2C2C; color: white;">Laje Nervurada com Cubetas (F127)</button>
+        <button id="btn-calc-prestressed" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2D3748; color: white;">Concreto Protendido &amp; Perdas (F128)</button>
+        <button id="btn-calc-glulam" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #7B341E; color: white;">Madeira Glulam / CLT NBR 7190 (F129)</button>
+        <button id="btn-calc-space-truss" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #1A365D; color: white;">Treliça Espacial Tubular 3D (F130)</button>
+        <div id="infra-result" style="display: none; padding: 6px; background: #EBF8FF; border: 1px solid #BEE3F8; border-radius: 3px; font-size: 10.5px; margin-top: 8px;">
+          <div id="infra-status-badge" style="font-weight: bold; color: #2B6CB0;"></div>
+          <div id="infra-details" style="color: var(--text);"></div>
+        </div>
+      </div>
+    </div><!-- /dialog-infra -->
+
+    <!-- Diálogo: MEP, Energia, BIM 4D/7D & Sustentabilidade -->
+    <div class="su-dialog hidden" id="dialog-mep">
+      <div class="su-dialog-header">
+        <span>MEP, Energia, BIM 4D/7D &amp; Sustentabilidade</span>
+        <button class="su-dialog-close-btn" onclick="closeSuDialog('dialog-mep')">&times;</button>
+      </div>
+      <div class="su-dialog-body">
+        <div style="font-size: 11px; color: var(--muted); margin-bottom: 8px;">
+          Gás NBR 15526, SPDA NBR 5419, Rota de Fuga NBR 9077, Carga Térmica HVAC, Iluminação NBR 8995, Solar FV, Ventilação Natural, Esquadrias, Fachada Ventilada, CFD 2D, BIM 4D, BIM 7D COBie, Canteiro NR-18, Acessibilidade NBR 9050 e ACV ISO 14040.
+        </div>
+        <button id="btn-calc-gas-piping" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #D69E2E; color: white;">Gás Canalizado GLP/GN NBR 15526 (F131)</button>
+        <button id="btn-calc-spda" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #B7791F; color: white;">SPDA Esfera Rolante NBR 5419 (F132)</button>
+        <button id="btn-calc-fire-egress" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #E53E3E; color: white;">Rotas de Fuga NBR 9077 (F133)</button>
+        <button id="btn-calc-hvac-load" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #319795; color: white;">Carga Térmica HVAC NBR 16401 (F134)</button>
+        <button id="btn-calc-photo-lumen" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #DD6B20; color: white;">Iluminação Método dos Lúmens (F135)</button>
+        <button id="btn-calc-solar-pv" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #D69E2E; color: white;">Usina Solar Fotovoltaica (F136)</button>
+        <button id="btn-calc-nat-vent" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #3182CE; color: white;">Ventilação Natural &amp; Efeito Chaminé (F137)</button>
+        <button id="btn-gen-fenestration" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #4A5568; color: white;">Esquadrias &amp; Pele de Vidro (F138)</button>
+        <button id="btn-calc-vent-facade" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #718096; color: white;">Fachada Ventilada Convectiva (F139)</button>
+        <button id="btn-sim-wind-cfd" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2B6CB0; color: white;">Túnel de Vento Numérico CFD 2D (F140)</button>
+        <button id="btn-gen-bim-4d" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2F855A; color: white;">Cronograma BIM 4D Gantt (F141)</button>
+        <button id="btn-gen-bim-7d-cobie" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #276749; color: white;">Gestão de Ativos BIM 7D COBie (F142)</button>
+        <button id="btn-calc-site-logistics" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #805AD5; color: white;">Logística de Canteiro NR-18 (F143)</button>
+        <button id="btn-audit-accessibility" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #4C51BF; color: white;">Acessibilidade NBR 9050 (F144)</button>
+        <button id="btn-calc-lca" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #22543D; color: white;">Avaliação Ciclo de Vida ACV ISO 14040 (F145)</button>
+        <div id="mep-bim-result" style="display: none; padding: 6px; background: #F0FFF4; border: 1px solid #9AE6B4; border-radius: 3px; font-size: 10.5px; margin-top: 8px;">
+          <div id="mep-bim-status-badge" style="font-weight: bold; color: #22543D;"></div>
+          <div id="mep-bim-details" style="color: var(--text);"></div>
+        </div>
+      </div>
+    </div><!-- /dialog-mep -->
+
+    <!-- Diálogo: Ferramentas Nativas Oficiais do SketchUp -->
+    <div class="su-dialog hidden" id="dialog-native-tools">
+      <div class="su-dialog-header">
+        <span>⭐ Ferramentas Nativas Oficiais do SketchUp</span>
+        <button class="su-dialog-close-btn" onclick="closeSuDialog('dialog-native-tools')">&times;</button>
+      </div>
+      <div class="su-dialog-body">
+        <div style="font-size: 11px; color: var(--muted); margin-bottom: 8px;">
+          Navegação 1ª Pessoa (Walk/Look Around/Position Camera), Caixa de Areia Oficial (Smoove, Stamp, Drape, Flip Edge), Adequar Foto (Match Photo), Marcas d'Água nos 9 Pontos, Interagir com Componentes Dinâmicos (Trimble DC Click) e Solid Tools Oficiais (Trim/Split/Union/Subtract/Intersect).
+        </div>
+        <button id="btn-native-pos-camera" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #C53030; color: white;">📷 Posicionar Câmera (Position Camera 1.68m)</button>
+        <button id="btn-native-look-around" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #9B2C2C; color: white;">👀 Olhar em Volta (Look Around)</button>
+        <button id="btn-native-walk-step" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #7B1113; color: white;">🚶 Caminhar em 1ª Pessoa com Colisão (Walk)</button>
+        <button id="btn-native-smoove" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2B6CB0; color: white;">🏖️ Caixa de Areia: Modelar Relevo (Smoove)</button>
+        <button id="btn-native-stamp" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2C5282; color: white;">🏛️ Caixa de Areia: Estampar Platô (Stamp)</button>
+        <button id="btn-native-drape" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #3182CE; color: white;">🛤️ Caixa de Areia: Projetar Caminho (Drape)</button>
+        <button id="btn-native-flip-edge" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #4299E1; color: white;">🔀 Caixa de Areia: Virar Aresta (Flip Edge)</button>
+        <button id="btn-native-match-photo" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #805AD5; color: white;">📸 Adequar Fotografia (Match Photo Calibrate)</button>
+        <button id="btn-native-watermark" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #6B46C1; color: white;">🏷️ Marca d'Água / Watermark Overlay</button>
+        <button id="btn-native-interact-dc" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #D69E2E; color: white;">👆 Interagir com Comp. Dinâmicos (DC Click)</button>
+        <button id="btn-native-solid-tools" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #319795; color: white;">🧊 Solid Tools Nativas (Trim / Split / Union)</button>
+        <button id="btn-native-ifc-classify" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2F855A; color: white;">🏷️ Classificação IFC / BIM (IfcBeam / IfcWall)</button>
+        <button id="btn-native-ifc-audit" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #276749; color: white;">📋 Auditoria de Classificação BIM da Cena</button>
+        <button id="btn-native-3d-text" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #4A5568; color: white;">🔤 Texto 3D Paramétrico (3D Text Tool)</button>
+        <button id="btn-native-report" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2B6CB0; color: white;">📊 Gerar Relatório Oficial (Generate Report CSV)</button>
+        <button id="btn-native-axes-custom" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #D69E2E; color: white;">📐 Definir Eixos do Modelo (Axes Tool)</button>
+        <button id="btn-native-axes-align-face" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #B7791F; color: white;">📐 Alinhar Eixos à Face Selecionada</button>
+        <button id="btn-native-axes-reset" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #718096; color: white;">🔄 Redefinir Eixos para Origem Global</button>
+        <button id="btn-native-inspect-entity" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #553C9A; color: white;">ℹ️ Informações da Entidade (Entity Info &amp; Sólido)</button>
+        <button id="btn-native-comp-edit-mode" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #805AD5; color: white;">👁️ Edição de Componentes (Hide/Fade Rest)</button>
+        <button id="btn-native-units-config" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #3182CE; color: white;">📏 Unidades &amp; Precisão do Modelo (Model Units)</button>
+        <button id="btn-native-texture-pins" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #DD6B20; color: white;">🎨 Posição da Textura (4 Pinos Oficiais)</button>
+        <button id="btn-native-color-by-tag" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #38A169; color: white;">🏷️ Colorir por Etiqueta (Color by Tag)</button>
+        <button id="btn-native-purge-unused" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #C53030; color: white;">🧹 Eliminar Não Utilizados (Purge Unused)</button>
+        <button id="btn-native-make-comp" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #319795; color: white;">📦 Criar Componente com Comportamentos</button>
+        <button id="btn-native-adv-selection" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #4A5568; color: white;">🎯 Seleção Avançada (Inverter / Triplo Clique)</button>
+        <button id="btn-native-hidden-geom" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #718096; color: white;">👁️ Geometria Oculta &amp; Objetos Ocultos</button>
+        <button id="btn-native-model-stats" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2D3748; color: white;">📈 Estatísticas do Modelo (Model Info Statistics)</button>
+        <button id="btn-native-polygon" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #319795; color: white;">⬡ Polígono Regular Paramétrico (Polygon 6s/8s)</button>
+        <button id="btn-native-freehand" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #805AD5; color: white;">✍️ Mão Livre com Simplificação RDP (Freehand Tool)</button>
+        <button id="btn-native-reverse-faces" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #D69E2E; color: white;">🔄 Inverter &amp; Orientar Faces (Reverse &amp; Orient Faces)</button>
+        <button id="btn-native-dolly-fov" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2B6CB0; color: white;">🎥 Dolly de Câmera &amp; FOV / Lente 35mm (mm)</button>
+        <button id="btn-native-intersect-faces" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #C53030; color: white;">⚔️ Interseccionar Faces com Modelo / Seleção</button>
+        <button id="btn-native-axis-lock" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #38A169; color: white;">🔒 Bloqueio de Eixos &amp; Inferência (Setas X/Y/Z)</button>
+        <button id="btn-native-ground-sky" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #4A5568; color: white;">🌄 Estilos: Céu, Solo Transparente &amp; Fundo</button>
+        <button id="btn-native-stamp-terrain" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #975A16; color: white;">🏔️ Carimbo de Terreno com Talude Suave (Stamp Tool)</button>
+        <button id="btn-native-drape-path" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2C5282; color: white;">🛤️ Projetar Contorno no Relevo TIN (Drape Tool)</button>
+        <button id="btn-native-section-fill" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #9B2C2C; color: white;">✂️ Preenchimento de Seção &amp; Inverter Corte (Section Fill)</button>
+        <button id="btn-native-soft-smooth" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #6B46C1; color: white;">🪄 Suavizar / Alisar Arestas (Soft/Smooth Edges)</button>
+        <button id="btn-native-edge-divide" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #22543D; color: white;">📏 Dividir Aresta em N Partes (Divide Tool)</button>
+        <button id="btn-native-pushpull-ctrl" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #744210; color: white;">🧱 Push/Pull com Nova Face (Ctrl + Push/Pull)</button>
+        <button id="btn-native-ifc-pset" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #1A365D; color: white;">🏛️ Conjuntos de Propriedades BIM IFC (IFC Psets)</button>
+        <button id="btn-native-add-detail" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #553C9A; color: white;">🔍 Adicionar Detalhe na Malha TIN (Add Detail Tool)</button>
+        <button id="btn-native-flip-edge" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #B7791F; color: white;">🔀 Girar Aresta Diagonal TIN (Flip Edge Tool)</button>
+        <button id="btn-native-walk" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #276749; color: white;">🚶 Percorrer com Gravidade e Colisão (Walk Tool &amp; Gravity)</button>
+        <button id="btn-native-look-around" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #3182CE; color: white;">👁️ Olhar ao Redor em Pan/Tilt (Look Around Tool)</button>
+        <button id="btn-native-position-cam" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #DD6B20; color: white;">📍 Posicionar Câmera na Cota do Piso (Position Camera)</button>
+        <button id="btn-native-fog" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #718096; color: white;">🌫️ Gerenciador de Névoa Linear (Fog Settings Dialog)</button>
+        <button id="btn-native-export-2d" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #4A5568; color: white;">🖼️ Exportar Gráfico 2D em Alta Resolução (Export 2D)</button>
+        <button id="btn-native-flip-along" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #9F7AEA; color: white;">🔄 Inverter ao Longo do Eixo (Flip Along Tool)</button>
+        <button id="btn-native-weld-edges" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #38B2AC; color: white;">🔗 Soldar Arestas em Curva Contínua (Weld Edges Tool)</button>
+        <button id="btn-native-leader-area" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2B6CB0; color: white;">📐 Rótulo de Área e Texto Líder (Leader Text &amp; Area Callout)</button>
+        <button id="btn-native-from-contours" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2C5282; color: white;">🏔️ Relevo a partir de Contornos TIN (From Contours)</button>
+        <button id="btn-native-solid-inspector" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #319795; color: white;">🔍 Inspetor de Sólidos Manifold (Solid Inspector)</button>
+        <button id="btn-native-const-guide" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #D69E2E; color: white;">📏 Guia Paralela &amp; Angular (Tape &amp; Protractor Guide)</button>
+        <button id="btn-native-aligned-dim" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #4A5568; color: white;">📐 Cotas Lineares Alinhadas &amp; Rotacionadas</button>
+        <button id="btn-native-radial-dim" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #6B46C1; color: white;">⭕ Cotas Radiais, Diâmetro e Arco (Radial &amp; Arc Dim)</button>
+        <button id="btn-native-soft-angle" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #805AD5; color: white;">🪄 Suavização Angular com Normais Phong (35°)</button>
+
+        <div style="margin: 10px 0 6px 0; font-weight: bold; font-size: 11px; color: #2C5282; border-bottom: 1px solid #E2E8F0; padding-bottom: 3px;">
+          📐 LayOut &amp; Pranchas Técnicas ABNT (NBR 10068 / NBR 6492)
+        </div>
+        <button id="btn-layout-abnt-sheet" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #2B6CB0; color: white;">📐 LayOut ABNT: Prancha NBR 10068 com Carimbo &amp; Viewports</button>
+        <button id="btn-layout-hatching" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #3182CE; color: white;">🧱 Hachuras Técnicas Normativas NBR 6492 (Cortes 2D)</button>
+
+        <div style="margin: 10px 0 6px 0; font-weight: bold; font-size: 11px; color: #7B341E; border-bottom: 1px solid #E2E8F0; padding-bottom: 3px;">
+          🪚 Marcenaria Industrial &amp; Fabricação Sob Medida (NBR 14810)
+        </div>
+        <button id="btn-furniture-edge-banding" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #C05621; color: white;">🪚 Fita de Borda 4 Faces &amp; Desconto de Corte (NBR 14810)</button>
+        <button id="btn-furniture-drilling" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #DD6B20; color: white;">🔩 Furação Industrial Sistema 32, Dobradiça Caneco 35mm &amp; Minifix</button>
+        <button id="btn-furniture-nesting" class="panel-btn" style="width: 100%; margin-bottom: 6px; background: #9C4221; color: white;">📐 Nesting 2D &amp; Otimizador de Corte Guilhotinado (Chapas MDF)</button>
+
+        <div id="native-tools-result" style="display: none; padding: 6px; background: #FFF5F5; border: 1px solid #FEB2B2; border-radius: 3px; font-size: 10.5px; margin-top: 8px;">
+          <div id="native-tools-badge" style="font-weight: bold; color: #C53030;"></div>
+          <div id="native-tools-details" style="color: var(--text);"></div>
+        </div>
+      </div>
+    </div><!-- /dialog-native-tools -->
+  </div><!-- /su-dialogs-container -->
+
+  <div id="su-inference-tooltip"></div>
+  <div id="status">Clique em "Escolher arquivo..." pra abrir pelo seletor do Windows, ou cole o caminho completo e clique em Abrir.</div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module" src="src/main.js?v=20261114_07"></script>
+</body>
+</html>
