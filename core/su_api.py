@@ -63,7 +63,7 @@ DEFAULT_DLL_PATH = os.getenv(
     r"C:\Program Files\SketchUp\SketchUp 2026\SketchUp\SketchUpAPI.dll",
 )
 
-if sys.version_info[:2] != (3, 12):
+if sys.platform != "emscripten" and os.getenv("SKAPE_VIRTUAL_SDK") != "1" and sys.version_info[:2] != (3, 12):
     warnings.warn(
         "skape foi validado com Python 3.12. O Python 3.14.3 "
         "tem uma regressao conhecida no ctypes que crasha o processo ao "
@@ -75,7 +75,14 @@ if sys.version_info[:2] != (3, 12):
 
 
 class SketchUpAPI:
-    """Wrapper fino sobre SketchUpAPI.dll via ctypes."""
+    """Wrapper fino sobre SketchUpAPI.dll via ctypes (com fallback Virtual Zero-DLL em WebAssembly)."""
+
+    def __new__(cls, dll_path: str = DEFAULT_DLL_PATH):
+        if sys.platform == "emscripten" or os.getenv("SKAPE_VIRTUAL_SDK") == "1":
+            from core.su_virtual_api import VirtualSketchUpAPI
+
+            return VirtualSketchUpAPI(dll_path)
+        return super().__new__(cls)
 
     def __init__(self, dll_path: str = DEFAULT_DLL_PATH):
         if not os.path.isfile(dll_path):

@@ -16,3 +16,4 @@ app/data/*
 
 crash_analysis/
 *.log
+dist-pages/

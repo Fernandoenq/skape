@@ -38,6 +38,7 @@ class FaceRangeDTO(BaseModel):
     triangle_start: int
     triangle_count: int
     material_name: str | None = None
+    color: list[int] | None = None
 
 
 class MaterialDTO(BaseModel):
@@ -114,6 +115,7 @@ class InstanceDTO(BaseModel):
         default_factory=dict,
         description="Dicionários de atributos da instância (dynamic_attributes / SU_InstanceSet)",
     )
+    color: list[int] | None = None
 
 
 class CameraDTO(BaseModel):

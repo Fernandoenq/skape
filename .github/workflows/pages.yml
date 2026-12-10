@@ -28,10 +28,18 @@ jobs:
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Full Skape WebAssembly Bundle (Frontend + Pyodide FastAPI Backend)
+        run: python tools/build_pages_wasm.py
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: "./web-demo"
+          path: "./dist-pages"
 
       - name: Deploy to GitHub Pages
         id: deployment

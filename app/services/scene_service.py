@@ -193,9 +193,15 @@ class SceneService:
 
         template_path = os.path.join(TEMPLATES_DIR, filename)
         if not os.path.exists(template_path):
-            raise ModelFileNotFoundError(
-                f"arquivo de template nao encontrado: {template_path}"
+            fallback_path = os.path.abspath(
+                os.path.join(os.path.dirname(__file__), "..", "..", "core", "modelos", "base_vazia.skp")
             )
+            if os.path.exists(fallback_path):
+                template_path = fallback_path
+            else:
+                raise ModelFileNotFoundError(
+                    f"arquivo de template nao encontrado: {template_path}"
+                )
 
         return await run_in_threadpool(
             self._repository.open_new_from_template, template_path

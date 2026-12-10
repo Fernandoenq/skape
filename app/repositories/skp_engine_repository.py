@@ -1331,8 +1331,12 @@ class SkpEngineRepository:
         """Cria nativamente uma aresta 3D interativa (Frente 22)."""
         bin_s = SkpBinaryWriter.get_session()
         if bin_s is None:
-            # Tenta inicializar com template padrão do SketchUp se existir
+            # Tenta inicializar com template padrão do SketchUp se existir (ou base_vazia.skp embutida)
             template_path = r"C:\Program Files\SketchUp\SketchUp 2026\SketchUp\resources\pt-br\Templates\Temp01b - Simple.skp"
+            if not os.path.exists(template_path):
+                template_path = os.path.abspath(
+                    os.path.join(os.path.dirname(__file__), "..", "..", "core", "modelos", "base_vazia.skp")
+                )
             if os.path.exists(template_path):
                 try:
                     bin_s = SkpBinaryWriter.open_session(template_path)
@@ -1352,6 +1356,10 @@ class SkpEngineRepository:
         bin_s = SkpBinaryWriter.get_session()
         if bin_s is None:
             template_path = r"C:\Program Files\SketchUp\SketchUp 2026\SketchUp\resources\pt-br\Templates\Temp01b - Simple.skp"
+            if not os.path.exists(template_path):
+                template_path = os.path.abspath(
+                    os.path.join(os.path.dirname(__file__), "..", "..", "core", "modelos", "base_vazia.skp")
+                )
             if os.path.exists(template_path):
                 try:
                     bin_s = SkpBinaryWriter.open_session(template_path)

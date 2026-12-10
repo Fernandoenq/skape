@@ -35,15 +35,43 @@ app = FastAPI(title=settings.api_title)
 
 register_exception_handlers(app)
 
-@app.middleware("http")
-async def no_cache_dev_middleware(request: Request, call_next):
-    response = await call_next(request)
-    path = request.url.path
-    if path == "/" or path.startswith("/src/") or path.endswith(".js") or path.endswith(".html") or path.endswith(".css"):
-        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
-    return response
+class _NoCacheStaticASGIMiddleware:
+    """Middleware ASGI puro (sem BaseHTTPMiddleware/TaskGroup) para desativar cache de JS/HTML em dev."""
+
+    def __init__(self, app_inner):
+        self.app = app_inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        is_static = (
+            path == "/"
+            or path.startswith("/src/")
+            or path.endswith((".js", ".html", ".css"))
+        )
+        if not is_static:
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_no_cache(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                headers.extend(
+                    [
+                        (b"cache-control", b"no-cache, no-store, must-revalidate"),
+                        (b"pragma", b"no-cache"),
+                        (b"expires", b"0"),
+                    ]
+                )
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_no_cache)
+
+
+app.add_middleware(_NoCacheStaticASGIMiddleware)
 
 app.include_router(health_router.router)
 app.include_router(model_router.router, prefix=settings.api_prefix)
@@ -72,4 +100,5 @@ app.mount("/thumbnails", StaticFiles(directory=_THUMBNAILS_DIR), name="thumbnail
 # acima e casada primeiro; isso so serve o que mais ninguem pegou
 # (inclusive "/" -- html=True serve frontend/index.html nesse caso).
 _FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
-app.mount("/", StaticFiles(directory=_FRONTEND_DIR, html=True), name="frontend")
+if _FRONTEND_DIR.exists():
+    app.mount("/", StaticFiles(directory=_FRONTEND_DIR, html=True), name="frontend")

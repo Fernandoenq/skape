@@ -83,7 +83,11 @@ class RecentFilesRepository:
         png_bytes = base64.b64decode(raw_b64 or image_base64)
         (_THUMBNAILS_DIR / f"{entry_id}.png").write_bytes(png_bytes)
 
-        thumbnail_url = f"/thumbnails/{entry_id}.png"
+        import sys
+        if sys.platform == "emscripten":
+            thumbnail_url = f"data:image/png;base64,{base64.b64encode(png_bytes).decode('ascii')}"
+        else:
+            thumbnail_url = f"/thumbnails/{entry_id}.png"
         entries = self._load()
         for entry in entries:
             if entry["id"] == entry_id:
