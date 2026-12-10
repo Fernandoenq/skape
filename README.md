@@ -1,16 +1,22 @@
-# Skape
+# Skape — v1.0.0
 
-**Editor/visualizador 3D standalone de arquivos `.skp`**, construído lendo
-a C API pública da Trimble direto via `ctypes` -- sem precisar do SketchUp
-Desktop instalado nem aberto. Renderiza, edita e salva geometria real num
-visualizador web Three.js/WebGL, com um clone visual fiel do SketchUp Pro
-Desktop (menus, Large Tool Set, Default Tray).
+**Editor/visualizador 3D standalone de arquivos `.skp` e motor topológico B-Rep**, construído com leitor/escritor binário Pure Python (Zero-DLL) + binding `ctypes` sobre a C API pública da Trimble -- sem precisar do SketchUp Desktop aberto. Renderiza, inspeciona, edita e salva geometria real num estúdio web **Three.js/WebGL**, com interface inspirada no SketchUp Pro Desktop (9 menus, Large Tool Set, Outliner, Tags e Default Tray).
+
+<p>
+  <a href="https://fernandoenq.github.io/skape/"><img src="https://img.shields.io/badge/%F0%9F%8C%90_Live_3D_WebGL_Demo-Open_in_Browser-10B981?style=for-the-badge" alt="Live 3D WebGL Demo" /></a>
+  <a href="https://github.com/Fernandoenq/skape/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-22D3EE?style=for-the-badge" alt="Release v1.0.0" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3B82F6?style=for-the-badge" alt="MIT License" /></a>
+</p>
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-sidecar-009688?logo=fastapi&logoColor=white)
 ![Three.js](https://img.shields.io/badge/Three.js-WebGL-000000?logo=three.js&logoColor=white)
-![ctypes](https://img.shields.io/badge/engine-ctypes%20%2B%20SketchUpAPI.dll-444444)
-![status](https://img.shields.io/badge/status-estudo%20pessoal%20%2F%20portf%C3%B3lio-blueviolet)
+![ctypes](https://img.shields.io/badge/engine-Zero--DLL%20B--Rep%20%2B%20ctypes-444444)
+
+> 🌐 **Teste agora no navegador (Zero Instalação):** **[Abrir Skape 3D WebGL Studio (`fernandoenq.github.io/skape`) →](https://fernandoenq.github.io/skape/)**  
+> *(Inclui 3 modelos B-Rep interativos, gizmos `W/E/R`, Outliner, Tags/Camadas, 4 estilos de face incluindo Raios-X/Wireframe, sombras em tempo real e exportação `.OBJ` direto no browser).*
+
+[![Skape 3D WebGL Studio](./docs/skape-webgl-studio.png)](https://fernandoenq.github.io/skape/)
 
 ## Destaques
 
